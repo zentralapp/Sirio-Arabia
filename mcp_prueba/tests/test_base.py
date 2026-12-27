@@ -255,6 +255,7 @@ def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
     from backend.services.reporte_diario import datos as app_datos
     from backend.services.reporte_diario.clasificar import total_saldo
     from backend.services.reporte_diario.regularidad import calcular_regularidad
+    from backend.services.reporte_diario.regularidad import ritmo as ritmo_app
 
     sembrar_al_azar(cargar, semilla)
     vistos = defaultdict(int)
@@ -267,13 +268,13 @@ def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
         assert del_mcp(mio.vencidas) == de_la_app(real.atrasadas)
         assert mio.vencidas.total_ars == f"{total_saldo(real.atrasadas):.2f}"
 
-        # Vencen hoy: viernes a domingo la app suma hasta el domingo; acá es solo hoy.
-        solo_hoy = [f for f in real.vencen_hoy if f.vencimiento == hoy]
-        assert del_mcp(mio.vencen_hoy) == de_la_app(solo_hoy)
-        if hoy.weekday() < 4:
-            assert len(solo_hoy) == len(real.vencen_hoy)
+        # Vencen hoy: idénticas los siete días, incluido el corte del domingo.
+        assert del_mcp(mio.vencen_hoy) == de_la_app(real.vencen_hoy)
+        assert mio.vencen_hoy.total_ars == f"{total_saldo(real.vencen_hoy):.2f}"
+        vistos[f"hoy_{hoy.weekday()}"] += mio.vencen_hoy.cantidad
+        vistos["fin_de_semana"] += sum(d.dias_vencida < 0 for d in mio.vencen_hoy.deudas)
 
-        # Sin comprar: la app agrupa por cliente y empresa; acá, por cliente.
+        # Sin comprar: mismas reglas que la app, pero por cliente y no por cliente y empresa.
         por_cliente = {}
         empresas = defaultdict(set)
         for par in app_datos.leer_compras_por_par(sesion(), hoy):
@@ -289,6 +290,20 @@ def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
         assert obtenido == [
             (f.cliente, f.ultima_compra.isoformat(), f.dias_sin_comprar, f.ritmo) for f in esperado
         ]
+        # Perdidos: los que la app calcula y descarta por pasar el tope superior.
+        perdidos = {
+            (p.cliente, (hoy - max(p.dias)).days, ritmo_app(p.dias))
+            for p in por_cliente.values()
+            if ritmo_app(p.dias) and (hoy - max(p.dias)).days > min(3 * ritmo_app(p.dias), 365)
+        }
+        mis_perdidos = {
+            (c.cliente, c.dias_sin_comprar, c.intervalo_habitual_dias)
+            for c in mio.clientes_perdidos
+        }
+        assert mis_perdidos == perdidos
+        assert not {p[0] for p in perdidos} & {o[0] for o in obtenido}
+        vistos["perdidos"] += len(perdidos)
+
         if hoy.weekday() == 0:  # con una sola empresa coincide directo con el del lunes
             unica = {c for c, e in empresas.items() if len(e) == 1}
             assert {o for o in obtenido if o[0] in unica} == {
@@ -302,11 +317,44 @@ def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
 
         vistos["vencidas"] += mio.vencidas.cantidad
         vistos["sin_monto"] += mio.vencidas.cantidad_sin_monto
-        vistos["hoy"] += mio.vencen_hoy.cantidad
         vistos["sin_comprar"] += len(obtenido)
         vistos["pagadas"] += len(real.pagadas_sin_registrar)
     # Que la igualdad no sea entre listas vacías.
-    assert all(vistos[k] > 0 for k in ("vencidas", "sin_monto", "hoy", "sin_comprar", "pagadas")), vistos
+    claves = ["vencidas", "sin_monto", "sin_comprar", "perdidos", "pagadas", "fin_de_semana"]
+    claves += [f"hoy_{dia}" for dia in range(7)]
+    assert all(vistos[k] > 0 for k in claves), dict(vistos)
+
+
+def test_diferencias_a_proposito_con_la_regularidad_de_la_app(cluster, sesion, cargar):
+    from backend.services.reporte_diario import datos as app_datos
+
+    lunes = date(2026, 10, 26)
+
+    def comprar(cliente, empresa, *hace_dias):
+        for dias in hace_dias:
+            cargar.pedido(cliente, empresa, log={"fecha_compra": dt(lunes - timedelta(days=dias))})
+
+    a, b = cargar.empresa("A"), cargar.empresa("B")
+    comprar(cargar.cliente("Atrasado"), a, 40, 30, 20)
+    comprar(cargar.cliente("Perdido"), a, 60, 50, 40)
+    dejo_a = cargar.cliente("Dejó A, sigue con B")
+    comprar(dejo_a, a, 40, 30, 20)
+    comprar(dejo_a, b, 22, 12, 2)
+
+    def nombres(filas):
+        return [f.cliente for f in filas]
+
+    mio = reporte(cluster, sesion, lunes)
+    real = app_datos.armar_reporte(lunes, sesion())
+    # 1. Por cliente: si le sigue comprando a otra empresa, no está sin comprar.
+    assert sorted(nombres(real.regularidad)) == ["Atrasado", "Dejó A, sigue con B"]
+    assert nombres(mio.clientes_sin_comprar) == ["Atrasado"]
+    # 2. Los que pasaron el tope: la app los omite, acá van aparte.
+    assert nombres(mio.clientes_perdidos) == ["Perdido"]
+    # 3. Todos los días: la app solo lo calcula los lunes.
+    martes = lunes + timedelta(days=1)
+    assert nombres(reporte(cluster, sesion, martes).clientes_sin_comprar) == ["Atrasado"]
+    assert app_datos.armar_reporte(martes, sesion()).regularidad == ()
 
 
 # ---------------------------------------------------------------- permisos

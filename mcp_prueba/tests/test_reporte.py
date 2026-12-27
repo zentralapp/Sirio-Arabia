@@ -30,12 +30,12 @@ def test_totales_y_monto_faltante():
 
 
 def test_lo_que_queda_afuera_se_avisa():
-    r = armar_reporte(AHORA, [deuda(None), deuda(-5, "0", pagada=True)], [compra(80, 70, 60)])
+    r = armar_reporte(AHORA, [deuda(None), deuda(-5, "0", pagada=True)], [compra(20, 10)])
     assert r.vencidas.cantidad == r.vencen_hoy.cantidad == 0
-    assert r.clientes_sin_comprar == []
+    assert r.clientes_sin_comprar == r.clientes_perdidos == []
     assert "sin fecha de vencimiento, no listadas: 1." in r.aviso
     assert "sin marcar como cobrados, no listados: 1." in r.aviso
-    assert "sin comprar, no listados: 1." in r.aviso
+    assert "menos de 3 días de compra, sin ritmo calculable, no listados: 1." in r.aviso
 
 
 def test_base_vacia_no_inventa_nada():
@@ -45,18 +45,92 @@ def test_base_vacia_no_inventa_nada():
     assert r.aviso == "Datos reales de la app, solo lectura."
 
 
+def compra_cada(intervalo, hace):
+    return compra(hace + 2 * intervalo, hace + intervalo, hace)
+
+
 @pytest.mark.parametrize(
-    "hace_dias, aparece",
+    "intervalo, hace, lista, veces",
     [
-        ((29, 19, 9), False),  # todavía dentro de su ritmo de 10
-        ((30, 20, 10), True),
-        ((50, 40, 30), True),  # justo en el tope de 3 ritmos
-        ((51, 41, 31), False),
-        ((20, 10), False),  # menos de 3 días de compra: no hay ritmo
+        (10, 0, None, None),
+        (10, 9, None, None),
+        (10, 10, "sin_comprar", 1.0),
+        (10, 11, "sin_comprar", 1.1),
+        (10, 29, "sin_comprar", 2.9),
+        (10, 30, "sin_comprar", 3.0),
+        (10, 31, "perdidos", 3.1),
+        (200, 199, None, None),
+        (200, 200, "sin_comprar", 1.0),
+        (200, 365, "sin_comprar", 1.82),
+        (200, 366, "perdidos", 1.83),
+        (400, 365, None, None),
+        (400, 366, "perdidos", 0.92),  # pasó los 365 días aunque compre cada 400
     ],
 )
-def test_umbrales_de_clientes_sin_comprar(hace_dias, aparece):
-    assert bool(armar_reporte(AHORA, [], [compra(*hace_dias)]).clientes_sin_comprar) is aparece
+def test_limites_de_sin_comprar_y_perdidos(intervalo, hace, lista, veces):
+    r = armar_reporte(AHORA, [], [compra_cada(intervalo, hace)])
+    obtenido = {
+        nombre: [(c.dias_sin_comprar, c.intervalo_habitual_dias, c.veces_su_ritmo) for c in filas]
+        for nombre, filas in [("sin_comprar", r.clientes_sin_comprar), ("perdidos", r.clientes_perdidos)]
+        if filas
+    }
+    assert obtenido == ({lista: [(hace, intervalo, veces)]} if lista else {})
+    assert ("Sin comprar: 1" in r.aviso) is (lista == "sin_comprar")
+    assert ("Perdidos: 1" in r.aviso) is (lista == "perdidos")
+
+
+def test_las_listas_van_del_mas_atrasado_al_menos_segun_su_ritmo():
+    compras = [compra_cada(*c) for c in [(100, 110), (10, 25), (20, 30), (10, 40), (5, 50)]]
+    r = armar_reporte(AHORA, [], compras)
+    assert [c.veces_su_ritmo for c in r.clientes_sin_comprar] == [2.5, 1.5, 1.1]
+    assert [c.veces_su_ritmo for c in r.clientes_perdidos] == [10.0, 4.0]
+
+
+def test_listas_largas_van_completas():
+    r = armar_reporte(AHORA, [], [compra_cada(10, 20)] * 700 + [compra_cada(10, 90)] * 800)
+    assert (len(r.clientes_sin_comprar), len(r.clientes_perdidos)) == (700, 800)
+
+
+# 13/03/2026 es viernes.
+@pytest.mark.parametrize(
+    "hoy, dias_incluidos, titulo",
+    [
+        (12, [12], "Vencen hoy, jueves 12/03/2026"),
+        (13, [13, 14, 15], "Vencen entre hoy, viernes 13/03/2026, y el domingo 15/03/2026"),
+        (14, [14, 15], "Vencen entre hoy, sábado 14/03/2026, y el domingo 15/03/2026"),
+        (15, [15], "Vencen hoy, domingo 15/03/2026"),
+        (16, [16], "Vencen hoy, lunes 16/03/2026"),
+    ],
+    ids=["jueves", "viernes", "sabado", "domingo", "lunes"],
+)
+def test_vencen_hoy_llega_al_domingo_desde_el_viernes(hoy, dias_incluidos, titulo):
+    deudas = [
+        DeudaAbierta(d, "Cliente", "Empresa", date(2026, 3, d), Decimal(1), False)
+        for d in range(9, 21)
+    ]
+    r = armar_reporte(datetime(2026, 3, hoy, 15, tzinfo=timezone.utc), deudas, [])
+    assert r.vencen_hoy.titulo == titulo
+    assert [d.vencimiento for d in r.vencen_hoy.deudas] == [f"2026-03-{d}" for d in dias_incluidos]
+    assert [d.dias_vencida for d in r.vencen_hoy.deudas] == [hoy - d for d in dias_incluidos]
+    assert [d.vence_texto == "Vence hoy" for d in r.vencen_hoy.deudas] == [
+        d == hoy for d in dias_incluidos
+    ]
+    assert ("hasta el domingo" in r.aviso) is (len(dias_incluidos) > 1)
+    assert [int(d.vencimiento[-2:]) for d in r.vencidas.deudas] == list(range(9, hoy))
+
+
+def test_texto_de_vencimiento():
+    viernes = datetime(2026, 3, 13, 15, tzinfo=timezone.utc)
+    deudas = [
+        DeudaAbierta(d, "C", "E", date(2026, 3, d), Decimal(1), False) for d in (11, 12, 13, 14)
+    ]
+    r = armar_reporte(viernes, deudas, [])
+    assert [d.vence_texto for d in r.vencidas.deudas + r.vencen_hoy.deudas] == [
+        "Venció el miércoles 11/03/2026, hace 2 días",
+        "Venció el jueves 12/03/2026, hace 1 día",
+        "Vence hoy",
+        "Vence el sábado 14/03/2026",
+    ]
 
 
 def test_ritmo_redondea_para_arriba_y_usa_los_ultimos_12_intervalos():

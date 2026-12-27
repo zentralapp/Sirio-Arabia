@@ -2,7 +2,7 @@
 
 import unicodedata
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
@@ -15,8 +15,10 @@ TZ = ZoneInfo("America/Argentina/Buenos_Aires")
 # Mismos umbrales (provisionales) que backend/services/reporte_diario/regularidad.py.
 MIN_DIAS = 3  # días de compra distintos necesarios para tener un ritmo
 MAX_INTERVALOS = 12  # intervalos más recientes que entran en la mediana
-FACTOR_TOPE = 3  # más de FACTOR_TOPE ritmos sin comprar: se lo da por perdido
-TOPE_DIAS = 365
+FACTOR_TOPE = 3  # más de FACTOR_TOPE ritmos sin comprar: va a la lista de perdidos
+TOPE_DIAS = 365  # o más de estos días, sea cual sea su ritmo
+
+DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,8 @@ class Deuda(BaseModel):
     cliente: str
     empresa: str
     vencimiento: str = Field(description="Fecha AAAA-MM-DD")
-    dias_vencida: int = Field(description="0 si vence hoy")
+    dias_vencida: int = Field(description="0 si vence hoy; negativo si todavía faltan días")
+    vence_texto: str = Field(description="Cuándo vence, listo para mostrar")
     monto_cargado: bool = Field(description="false: la deuda existe pero no tiene monto")
     monto_ars: str | None = Field(
         description="Saldo pendiente en pesos argentinos, punto decimal y dos centavos"
@@ -48,6 +51,7 @@ class Deuda(BaseModel):
 
 
 class GrupoDeudas(BaseModel):
+    titulo: str = Field(description="Título de la sección, con el período exacto que cubre")
     deudas: list[Deuda]
     cantidad: int
     cantidad_sin_monto: int = Field(description="Deudas que NO estan sumadas en el total")
@@ -60,6 +64,9 @@ class ClienteSinComprar(BaseModel):
     ultima_compra: str = Field(description="Fecha AAAA-MM-DD")
     dias_sin_comprar: int
     intervalo_habitual_dias: int
+    veces_su_ritmo: float = Field(
+        description="dias_sin_comprar / intervalo_habitual_dias, con dos decimales"
+    )
 
 
 class Reporte(BaseModel):
@@ -69,7 +76,12 @@ class Reporte(BaseModel):
     moneda: str
     vencidas: GrupoDeudas
     vencen_hoy: GrupoDeudas
-    clientes_sin_comprar: list[ClienteSinComprar]
+    clientes_sin_comprar: list[ClienteSinComprar] = Field(
+        description="Alerta: ya llegaron a su ritmo habitual (1 a 3 veces). Del más atrasado al menos"
+    )
+    clientes_perdidos: list[ClienteSinComprar] = Field(
+        description=f"Pasaron {FACTOR_TOPE} veces su ritmo o {TOPE_DIAS} días. No se repiten en la otra lista"
+    )
 
 
 def formato_ars(monto: Decimal) -> str:
@@ -99,16 +111,43 @@ def nombre_empresa(nombre: str | None, marca: str | None) -> str:
     return f"{nombre} ({marca})" if marca and marca.lower() != "none" else nombre
 
 
-def _agrupar(filas: list[DeudaAbierta], hoy: date) -> GrupoDeudas:
+def fin_de_hoy(hoy: date) -> date:
+    """Como en la app: de viernes a domingo, "hoy" llega hasta el domingo."""
+    return hoy + timedelta(days=6 - hoy.weekday()) if hoy.weekday() >= 4 else hoy
+
+
+def _dia(fecha: date) -> str:
+    return f"{DIAS_SEMANA[fecha.weekday()]} {fecha:%d/%m/%Y}"
+
+
+def _vence_texto(vencimiento: date, hoy: date) -> str:
+    dias = (hoy - vencimiento).days
+    if dias == 0:
+        return "Vence hoy"
+    if dias < 0:
+        return f"Vence el {_dia(vencimiento)}"
+    return f"Venció el {_dia(vencimiento)}, hace {dias} día{'s' if dias > 1 else ''}"
+
+
+def _titulo_vencen(hoy: date) -> str:
+    fin = fin_de_hoy(hoy)
+    if fin == hoy:
+        return f"Vencen hoy, {_dia(hoy)}"
+    return f"Vencen entre hoy, {_dia(hoy)}, y el {_dia(fin)}"
+
+
+def _agrupar(titulo: str, filas: list[DeudaAbierta], hoy: date) -> GrupoDeudas:
     filas = sorted(filas, key=lambda f: (f.vencimiento, f.cliente.casefold(), f.pedido_id))
     total = sum((f.saldo for f in filas if f.saldo is not None), Decimal(0))
     return GrupoDeudas(
+        titulo=titulo,
         deudas=[
             Deuda(
                 cliente=f.cliente,
                 empresa=f.empresa,
                 vencimiento=f.vencimiento.isoformat(),
                 dias_vencida=(hoy - f.vencimiento).days,
+                vence_texto=_vence_texto(f.vencimiento, hoy),
                 monto_cargado=f.saldo is not None,
                 monto_ars=None if f.saldo is None else f"{f.saldo:.2f}",
                 monto_texto="Sin monto cargado" if f.saldo is None else formato_ars(f.saldo),
@@ -131,47 +170,64 @@ def ritmo(dias: list[date]) -> int | None:
     return orden[medio] if len(orden) % 2 else (orden[medio - 1] + orden[medio] + 1) // 2
 
 
-def _sin_comprar(compras: list[CompraCliente], hoy: date) -> tuple[list[ClienteSinComprar], int]:
-    """Clientes pasados de su ritmo, del más atrasado al menos, y cuántos se dan por perdidos."""
-    filas, perdidos = [], 0
+def _clientes(
+    compras: list[CompraCliente], hoy: date
+) -> tuple[list[ClienteSinComprar], list[ClienteSinComprar], int]:
+    """(sin comprar, perdidos, cuántos no tienen compras suficientes para calcular su ritmo)."""
+    alerta, perdidos, sin_ritmo = [], [], 0
     for compra in compras:
         intervalo = ritmo(compra.dias)
         if intervalo is None:
+            sin_ritmo += 1
             continue
         dias = (hoy - compra.dias[-1]).days
-        if dias > min(FACTOR_TOPE * intervalo, TOPE_DIAS):
-            perdidos += 1
-        elif dias >= intervalo:
-            filas.append(
-                ClienteSinComprar(
-                    cliente=compra.cliente,
-                    ultima_compra=compra.dias[-1].isoformat(),
-                    dias_sin_comprar=dias,
-                    intervalo_habitual_dias=intervalo,
-                )
-            )
-    filas.sort(
-        key=lambda f: (
-            -Fraction(f.dias_sin_comprar, f.intervalo_habitual_dias),
-            -f.dias_sin_comprar,
-            f.cliente.casefold(),
+        fila = ClienteSinComprar(
+            cliente=compra.cliente,
+            ultima_compra=compra.dias[-1].isoformat(),
+            dias_sin_comprar=dias,
+            intervalo_habitual_dias=intervalo,
+            veces_su_ritmo=round(dias / intervalo, 2),
         )
-    )
-    return filas, perdidos
+        if dias > min(FACTOR_TOPE * intervalo, TOPE_DIAS):
+            perdidos.append(fila)
+        elif dias >= intervalo:
+            alerta.append(fila)
+    return sorted(alerta, key=_mas_atrasado), sorted(perdidos, key=_mas_atrasado), sin_ritmo
 
 
-def _aviso(sin_vencimiento: int, pagadas: int, perdidos: int) -> str:
-    """Dice qué quedó afuera, para que un reporte corto no parezca completo."""
+def _mas_atrasado(f: ClienteSinComprar):
+    ratio = Fraction(f.dias_sin_comprar, f.intervalo_habitual_dias)
+    return (-ratio, -f.dias_sin_comprar, f.cliente.casefold())
+
+
+def _aviso(
+    hoy: date, sin_vencimiento: int, pagadas: int, alerta: int, perdidos: int, sin_ritmo: int
+) -> str:
+    """Explica los grupos y dice qué quedó afuera, para que un reporte corto no parezca completo."""
     partes = ["Datos reales de la app, solo lectura."]
+    if fin_de_hoy(hoy) != hoy:
+        partes.append(
+            "vencen_hoy incluye lo que vence hasta el domingo: mirar la fecha de cada deuda."
+        )
+    if alerta:
+        partes.append(
+            f"Sin comprar: {alerta}, ya llegaron a su ritmo habitual de compra; conviene "
+            "contactarlos."
+        )
+    if perdidos:
+        partes.append(
+            f"Perdidos: {perdidos}, pasaron {FACTOR_TOPE} veces su ritmo o {TOPE_DIAS} días sin "
+            "comprar; van aparte."
+        )
+    if sin_ritmo:
+        partes.append(
+            f"Clientes con menos de {MIN_DIAS} días de compra, sin ritmo calculable, no listados: "
+            f"{sin_ritmo}."
+        )
     if sin_vencimiento:
         partes.append(f"Deudas sin fecha de vencimiento, no listadas: {sin_vencimiento}.")
     if pagadas:
         partes.append(f"Pedidos ya pagados sin marcar como cobrados, no listados: {pagadas}.")
-    if perdidos:
-        partes.append(
-            f"Clientes que pasaron {FACTOR_TOPE} veces su ritmo habitual o {TOPE_DIAS} días "
-            f"sin comprar, no listados: {perdidos}."
-        )
     return " ".join(partes)
 
 
@@ -188,13 +244,24 @@ def armar_reporte(
     hoy = dia_argentino(ahora)
     abiertas = [d for d in deudas if not d.pagada_sin_registrar]
     con_fecha = [d for d in abiertas if d.vencimiento is not None]
-    sin_comprar, perdidos = _sin_comprar(compras, hoy)
+    alerta, perdidos, sin_ritmo = _clientes(compras, hoy)
+    fin = fin_de_hoy(hoy)
     return Reporte(
-        aviso=_aviso(len(abiertas) - len(con_fecha), len(deudas) - len(abiertas), perdidos),
+        aviso=_aviso(
+            hoy,
+            sin_vencimiento=len(abiertas) - len(con_fecha),
+            pagadas=len(deudas) - len(abiertas),
+            alerta=len(alerta),
+            perdidos=len(perdidos),
+            sin_ritmo=sin_ritmo,
+        ),
         generated_at=ahora.astimezone(TZ).isoformat(timespec="seconds"),
         fecha=hoy.isoformat(),
         moneda="ARS",
-        vencidas=_agrupar([d for d in con_fecha if d.vencimiento < hoy], hoy),
-        vencen_hoy=_agrupar([d for d in con_fecha if d.vencimiento == hoy], hoy),
-        clientes_sin_comprar=sin_comprar,
+        vencidas=_agrupar("Vencidas", [d for d in con_fecha if d.vencimiento < hoy], hoy),
+        vencen_hoy=_agrupar(
+            _titulo_vencen(hoy), [d for d in con_fecha if hoy <= d.vencimiento <= fin], hoy
+        ),
+        clientes_sin_comprar=alerta,
+        clientes_perdidos=perdidos,
     )

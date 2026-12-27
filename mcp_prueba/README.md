@@ -1,7 +1,7 @@
 # Servidor MCP del reporte del día
 
 Conector de solo lectura para Claude Duet, con una sola herramienta, `reporte_del_dia`: deudas
-vencidas, deudas que vencen hoy y clientes que hace tiempo no compran.
+vencidas, deudas que vencen hoy, clientes que ya deberían haber vuelto a comprar y clientes perdidos.
 
 - **Muestra datos reales** de la base de la app, de todos los vendedores: quien tenga el token ve
   todo. Si la base no responde, devuelve un error; nunca datos inventados.
@@ -14,12 +14,18 @@ vencidas, deudas que vencen hoy y clientes que hace tiempo no compran.
 | Sección | Qué entra |
 | --- | --- |
 | `vencidas` | Pedidos sin cobrar con vencimiento anterior a hoy (hora argentina). |
-| `vencen_hoy` | Los que vencen hoy. El PDF de la app, de viernes a domingo, suma hasta el domingo. |
-| `clientes_sin_comprar` | Clientes que pasaron su ritmo habitual, cualquier día de la semana. Se calcula por cliente, juntando sus empresas; el PDF lo hace por cliente y empresa, solo los lunes. |
+| `vencen_hoy` | Los que vencen hoy; de viernes a domingo, hasta el domingo, igual que el PDF de la app. `titulo` y `vence_texto` aclaran el día. |
+| `clientes_sin_comprar` | Alerta: pasaron entre 1 y 3 veces su intervalo habitual sin comprar. |
+| `clientes_perdidos` | Pasaron más de 3 veces su intervalo, o más de 365 días. El PDF no los muestra. |
+
+El intervalo habitual es la mediana de días entre las últimas compras (hasta 12 intervalos, .5 para
+arriba) y hacen falta 3 días de compra distintos. Se calcula por cliente, juntando sus empresas, y
+cualquier día; el PDF lo hace por cliente y empresa, solo los lunes. Las listas van completas, sin
+recorte, de mayor a menor `veces_su_ritmo` (días sin comprar / intervalo).
 
 El monto es el saldo: monto base menos pagos y notas de crédito, sin borradores ni anulados. Las
 deudas sin monto se listan pero no suman. Lo que queda afuera (sin vencimiento, ya pagado sin
-marcar como cobrado, más de 3 ritmos sin comprar) se cuenta en `aviso`.
+marcar como cobrado, clientes sin intervalo calculable) se cuenta en `aviso`.
 
 Las reglas están copiadas de `backend/models.py`, `backend/services/saldos.py` y
 `reporte_diario/regularidad.py`. Si cambian allá, hay que cambiarlas acá; `tests/test_base.py`
@@ -91,7 +97,8 @@ cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reporte_del_dia","arguments":{}}}' |
      jq '.result | {isError} + (.structuredContent // {} | {generated_at, aviso,
        vencidas: .vencidas.cantidad, sin_monto: .vencidas.cantidad_sin_monto,
-       vencen_hoy: .vencen_hoy.cantidad, sin_comprar: (.clientes_sin_comprar | length)})'
+       vencen_hoy: .vencen_hoy.cantidad, sin_comprar: (.clientes_sin_comprar | length),
+       perdidos: (.clientes_perdidos | length)})'
    ```
 
 6. **Actualizar el token** en el conector de Duet. La URL y el nombre de la herramienta no cambian.

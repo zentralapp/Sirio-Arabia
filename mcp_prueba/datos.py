@@ -6,7 +6,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
-from reporte import CompraCliente, DeudaAbierta, nombre_cliente, nombre_empresa
+from reporte import CompraCliente, DeudaAbierta, fin_de_hoy, nombre_cliente, nombre_empresa
 
 ROL = "mcp_reader"
 TIMEOUT_CONEXION_S = 5
@@ -27,7 +27,7 @@ def problema_en_url(url: str) -> str | None:
 
 
 def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[CompraCliente]]:
-    """Deudas que ya vencieron, vencen hoy o no tienen vencimiento, y días de compra hasta hoy."""
+    """Deudas vencidas, que vencen "hoy" o sin vencimiento, y días de compra hasta hoy."""
     with psycopg.connect(
         url, connect_timeout=TIMEOUT_CONEXION_S, application_name="mcp_reporte"
     ) as conn:
@@ -42,7 +42,7 @@ def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[CompraCliente]]:
                 FROM mcp.deuda_abierta
                 WHERE vencimiento <= %s OR vencimiento IS NULL
                 """,
-                [hoy],
+                [fin_de_hoy(hoy)],
             )
             deudas = [
                 DeudaAbierta(

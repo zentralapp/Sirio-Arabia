@@ -186,16 +186,17 @@ def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
     assert herramienta.annotations.read_only_hint is True
     assert not herramienta.input_schema.get("properties")
     assert "no los recalcules" in herramienta.description
+    assert "clientes_perdidos" in herramienta.description
 
     assert not resultado.is_error
     datos = resultado.structured_content
-    # Mismas claves que la versión de prueba: el conector del cliente no cambia.
+    # Las claves de la versión de prueba siguen todas; lo nuevo solo se agrega.
     assert list(datos) == ["aviso", "generated_at", "fecha", "moneda", "vencidas", "vencen_hoy",
-                           "clientes_sin_comprar"]  # fmt: skip
-    assert list(datos["vencidas"]) == ["deudas", "cantidad", "cantidad_sin_monto", "total_ars",
+                           "clientes_sin_comprar", "clientes_perdidos"]  # fmt: skip
+    assert list(datos["vencidas"]) == ["titulo", "deudas", "cantidad", "cantidad_sin_monto", "total_ars",
                                        "total_texto"]  # fmt: skip
     assert list(datos["vencidas"]["deudas"][0]) == ["cliente", "empresa", "vencimiento",
-        "dias_vencida", "monto_cargado", "monto_ars", "monto_texto"]  # fmt: skip
+        "dias_vencida", "vence_texto", "monto_cargado", "monto_ars", "monto_texto"]  # fmt: skip
     assert datos["vencidas"]["total_texto"] == "ARS 1.234.567,80"
     assert "PRUEBA" not in str(resultado).upper()
     assert datetime.fromisoformat(datos["generated_at"]).utcoffset() == timedelta(hours=-3)
