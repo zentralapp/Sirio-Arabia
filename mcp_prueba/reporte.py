@@ -32,8 +32,12 @@ class DeudaAbierta:
 
 
 @dataclass(frozen=True)
-class CompraCliente:
+class ComprasPar:
+    """Compras de un cliente a una empresa."""
+
+    cliente_id: int
     cliente: str
+    empresa: str
     dias: list[date]  # distintos, ascendentes y hasta hoy
 
 
@@ -60,12 +64,18 @@ class GrupoDeudas(BaseModel):
 
 
 class ClienteSinComprar(BaseModel):
+    """Un cliente que dejó de comprarle a UNA empresa; puede aparecer una vez por empresa."""
+
     cliente: str
-    ultima_compra: str = Field(description="Fecha AAAA-MM-DD")
-    dias_sin_comprar: int
-    intervalo_habitual_dias: int
+    empresa: str = Field(description="Empresa a la que no le compra; los demás datos son de ella")
+    ultima_compra: str = Field(description="Última compra a esta empresa, AAAA-MM-DD")
+    dias_sin_comprar: int = Field(description="Días sin comprarle a esta empresa")
+    intervalo_habitual_dias: int = Field(description="Cada cuántos días le compra a esta empresa")
     veces_su_ritmo: float = Field(
         description="dias_sin_comprar / intervalo_habitual_dias, con dos decimales"
+    )
+    ultima_compra_otra_empresa: str | None = Field(
+        description="Última compra a cualquier otra empresa, AAAA-MM-DD; null si no hay ninguna"
     )
 
 
@@ -77,10 +87,12 @@ class Reporte(BaseModel):
     vencidas: GrupoDeudas
     vencen_hoy: GrupoDeudas
     clientes_sin_comprar: list[ClienteSinComprar] = Field(
-        description="Alerta: ya llegaron a su ritmo habitual (1 a 3 veces). Del más atrasado al menos"
+        description="Alerta por cliente y empresa: ya llegaron a su ritmo habitual con esa empresa "
+        "(1 a 3 veces). Del más atrasado al menos"
     )
     clientes_perdidos: list[ClienteSinComprar] = Field(
-        description=f"Pasaron {FACTOR_TOPE} veces su ritmo o {TOPE_DIAS} días. No se repiten en la otra lista"
+        description=f"Pasaron {FACTOR_TOPE} veces su ritmo o {TOPE_DIAS} días. Por cliente y empresa; "
+        "ningún par está en las dos listas"
     )
 
 
@@ -171,9 +183,13 @@ def ritmo(dias: list[date]) -> int | None:
 
 
 def _clientes(
-    compras: list[CompraCliente], hoy: date
+    compras: list[ComprasPar], hoy: date
 ) -> tuple[list[ClienteSinComprar], list[ClienteSinComprar], int]:
-    """(sin comprar, perdidos, cuántos no tienen compras suficientes para calcular su ritmo)."""
+    """(sin comprar, perdidos, cuántos pares no tienen compras suficientes para tener ritmo)."""
+    ultimas: dict[int, list[date]] = {}
+    for compra in compras:
+        ultimas.setdefault(compra.cliente_id, []).append(compra.dias[-1])
+
     alerta, perdidos, sin_ritmo = [], [], 0
     for compra in compras:
         intervalo = ritmo(compra.dias)
@@ -181,12 +197,16 @@ def _clientes(
             sin_ritmo += 1
             continue
         dias = (hoy - compra.dias[-1]).days
+        otras = ultimas[compra.cliente_id].copy()
+        otras.remove(compra.dias[-1])
         fila = ClienteSinComprar(
             cliente=compra.cliente,
+            empresa=compra.empresa,
             ultima_compra=compra.dias[-1].isoformat(),
             dias_sin_comprar=dias,
             intervalo_habitual_dias=intervalo,
             veces_su_ritmo=round(dias / intervalo, 2),
+            ultima_compra_otra_empresa=max(otras).isoformat() if otras else None,
         )
         if dias > min(FACTOR_TOPE * intervalo, TOPE_DIAS):
             perdidos.append(fila)
@@ -197,7 +217,7 @@ def _clientes(
 
 def _mas_atrasado(f: ClienteSinComprar):
     ratio = Fraction(f.dias_sin_comprar, f.intervalo_habitual_dias)
-    return (-ratio, -f.dias_sin_comprar, f.cliente.casefold())
+    return (-ratio, -f.dias_sin_comprar, f.cliente.casefold(), f.empresa.casefold())
 
 
 def _aviso(
@@ -209,9 +229,14 @@ def _aviso(
         partes.append(
             "vencen_hoy incluye lo que vence hasta el domingo: mirar la fecha de cada deuda."
         )
+    if alerta or perdidos:
+        partes.append(
+            "Los clientes sin comprar y perdidos se cuentan por empresa: dejaron de comprarle a "
+            "esa empresa, no necesariamente a todas."
+        )
     if alerta:
         partes.append(
-            f"Sin comprar: {alerta}, ya llegaron a su ritmo habitual de compra; conviene "
+            f"Sin comprar: {alerta}, ya llegaron a su ritmo habitual con esa empresa; conviene "
             "contactarlos."
         )
     if perdidos:
@@ -221,8 +246,8 @@ def _aviso(
         )
     if sin_ritmo:
         partes.append(
-            f"Clientes con menos de {MIN_DIAS} días de compra, sin ritmo calculable, no listados: "
-            f"{sin_ritmo}."
+            f"Pares cliente-empresa con menos de {MIN_DIAS} días de compra, sin ritmo calculable, "
+            f"no listados: {sin_ritmo}."
         )
     if sin_vencimiento:
         partes.append(f"Deudas sin fecha de vencimiento, no listadas: {sin_vencimiento}.")
@@ -238,7 +263,7 @@ def dia_argentino(ahora: datetime) -> date:
 
 
 def armar_reporte(
-    ahora: datetime, deudas: list[DeudaAbierta], compras: list[CompraCliente]
+    ahora: datetime, deudas: list[DeudaAbierta], compras: list[ComprasPar]
 ) -> Reporte:
     """`ahora` debe tener zona horaria; el día se decide siempre en hora argentina."""
     hoy = dia_argentino(ahora)

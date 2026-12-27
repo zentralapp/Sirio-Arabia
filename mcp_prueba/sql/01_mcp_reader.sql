@@ -76,12 +76,15 @@ CROSS JOIN LATERAL (
 WHERE o.deleted_at IS NULL
   AND col.fecha_cobro_efectiva IS NULL;
 
--- Días distintos en que compró cada cliente, sin clientes ni empresas archivados.
+-- Días distintos en que cada cliente le compró a cada empresa, sin clientes ni empresas archivados.
 CREATE VIEW mcp.dia_compra WITH (security_barrier = true) AS
 SELECT DISTINCT
     o.client_id AS cliente_id,
+    o.company_id AS empresa_id,
     c.apellido AS razon_social,
     c.nombre AS fantasia,
+    e.nombre AS empresa,
+    e.marca,
     COALESCE(l.fecha_compra, o.created_at)::date AS dia
 FROM public."order" o
 JOIN public.client c ON c.id = o.client_id

@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from reporte import CompraCliente, DeudaAbierta, armar_reporte, formato_ars, limpiar, ritmo
+from reporte import ComprasPar, DeudaAbierta, armar_reporte, formato_ars, limpiar, ritmo
 
 AHORA = datetime(2026, 3, 10, 15, 0, tzinfo=timezone.utc)
 HOY = date(2026, 3, 10)
@@ -15,8 +15,8 @@ def deuda(dias, saldo="100", *, id=1, pagada=False):
     return DeudaAbierta(id, "Cliente", "Empresa", vencimiento, saldo, pagada)
 
 
-def compra(*hace_dias):
-    return CompraCliente("Cliente", [HOY - timedelta(days=d) for d in hace_dias])
+def compra(*hace_dias, id=1, empresa="Empresa"):
+    return ComprasPar(id, "Cliente", empresa, [HOY - timedelta(days=d) for d in hace_dias])
 
 
 def test_totales_y_monto_faltante():
@@ -84,6 +84,26 @@ def test_las_listas_van_del_mas_atrasado_al_menos_segun_su_ritmo():
     r = armar_reporte(AHORA, [], compras)
     assert [c.veces_su_ritmo for c in r.clientes_sin_comprar] == [2.5, 1.5, 1.1]
     assert [c.veces_su_ritmo for c in r.clientes_perdidos] == [10.0, 4.0]
+
+
+def test_un_cliente_puede_estar_una_vez_por_empresa():
+    compras = [
+        compra(40, 30, 20, empresa="Alerta"),
+        compra(60, 50, 40, empresa="Perdida"),
+        compra(12, 7, 2, empresa="Al día"),
+        compra(8, empresa="Sin ritmo"),
+        compra(40, 30, 20, id=2, empresa="Única"),
+    ]
+    r = armar_reporte(AHORA, [], compras)
+    assert [(c.empresa, c.ultima_compra_otra_empresa) for c in r.clientes_sin_comprar] == [
+        ("Alerta", "2026-03-08"),
+        ("Única", None),
+    ]
+    assert [(c.empresa, c.ultima_compra_otra_empresa) for c in r.clientes_perdidos] == [
+        ("Perdida", "2026-03-08")
+    ]
+    assert "dejaron de comprarle a esa empresa, no necesariamente a todas" in r.aviso
+    assert "Pares cliente-empresa con menos de 3 días de compra" in r.aviso
 
 
 def test_listas_largas_van_completas():

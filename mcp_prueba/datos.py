@@ -6,7 +6,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
-from reporte import CompraCliente, DeudaAbierta, fin_de_hoy, nombre_cliente, nombre_empresa
+from reporte import ComprasPar, DeudaAbierta, fin_de_hoy, nombre_cliente, nombre_empresa
 
 ROL = "mcp_reader"
 TIMEOUT_CONEXION_S = 5
@@ -26,7 +26,7 @@ def problema_en_url(url: str) -> str | None:
     return None
 
 
-def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[CompraCliente]]:
+def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[ComprasPar]]:
     """Deudas vencidas, que vencen "hoy" o sin vencimiento, y días de compra hasta hoy."""
     with psycopg.connect(
         url, connect_timeout=TIMEOUT_CONEXION_S, application_name="mcp_reporte"
@@ -57,15 +57,22 @@ def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[CompraCliente]]:
             ]
             cur.execute(
                 """
-                SELECT razon_social, fantasia, array_agg(dia ORDER BY dia) AS dias
+                SELECT cliente_id, razon_social, fantasia, empresa, marca,
+                       array_agg(dia ORDER BY dia) AS dias
                 FROM mcp.dia_compra
                 WHERE dia <= %s
-                GROUP BY cliente_id, razon_social, fantasia
+                GROUP BY cliente_id, empresa_id, razon_social, fantasia, empresa, marca
+                ORDER BY cliente_id, empresa_id
                 """,
                 [hoy],
             )
             compras = [
-                CompraCliente(nombre_cliente(f["razon_social"], f["fantasia"]), f["dias"])
+                ComprasPar(
+                    cliente_id=f["cliente_id"],
+                    cliente=nombre_cliente(f["razon_social"], f["fantasia"]),
+                    empresa=nombre_empresa(f["empresa"], f["marca"]),
+                    dias=f["dias"],
+                )
                 for f in cur
             ]
     return deudas, compras
