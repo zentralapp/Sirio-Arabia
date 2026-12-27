@@ -1,0 +1,99 @@
+{#
+  Tabla de cobranzas atrasadas de UN cliente o UNA empresa. La devuelve
+  _tabla_cobranzas_atrasadas() (views/main.py) y la monta
+  static/js/cobranzas-atrasadas.js debajo de la fila. Mismas columnas y badges
+  que /deudas. El vencimiento, los dias y el estado llegan resueltos por el
+  backend: aca no se deriva nada.
+
+  data-guardado es lo que el usuario ve al abrir. El JS manda un campo SOLO si
+  difiere de eso: por eso un vencimiento calculado se muestra pero no se persiste
+  cuando se guarda otra cosa.
+#}
+<div class="table-responsive cob-atr-scroll">
+  <table class="table table-hover align-middle mb-0 cob-atr-table">
+    <thead class="table-light">
+      <tr>
+        <th scope="col" class="cob-atr-nombre">Cliente</th>
+        <th scope="col" class="cob-atr-nombre">Empresa</th>
+        <th scope="col" class="cob-atr-venc">Vencimiento</th>
+        <th scope="col">Días</th>
+        <th scope="col" class="cob-atr-cobro">Cobro efectivo</th>
+        <th scope="col">Status</th>
+        <th scope="col" class="text-end cob-atr-acciones">Acciones</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for f in filas %}
+      {% set o = f.order %}
+      {% set c = f.coll %}
+      {% set cliente = o.client.apellido or '-' %}
+      {% set empresa = o.company.nombre or '-' %}
+      <tr class="js-atr-fila"
+          data-order-id="{{ o.id }}"
+          data-client-id="{{ o.client_id }}"
+          data-cliente="{{ cliente }}"
+          data-empresa="{{ empresa }}"
+          data-entrega="{{ c.fecha_entrega_efectiva|fecha_iso }}"
+          data-monto="{{ '%.2f'|format(c.monto) if c.monto is not none else '' }}"
+          data-forma="{{ c.forma_pago_detalle or (c.forma_pago.value if c.forma_pago else '') }}">
+        <td class="cob-atr-nombre">{{ cliente }}</td>
+        <td class="cob-atr-nombre">{{ empresa }}</td>
+        <td class="cob-atr-venc">
+          <div class="cob-atr-venc-wrap">
+            <input type="text" name="pago_estimado" class="form-control form-control-sm js-atr-fecha"
+                   value="{{ f.vencimiento|fecha_iso }}" data-guardado="{{ f.vencimiento|fecha_iso }}"
+                   placeholder="DD/MM/AAAA" autocomplete="off"
+                   aria-label="Vencimiento de {{ cliente }} con {{ empresa }}">
+            <button type="button" class="btn btn-sm btn-outline-success js-atr-copiar-venc"
+                    title="Copiar el vencimiento a cobro efectivo" aria-label="Copiar el vencimiento a cobro efectivo">
+              <i class="bi bi-check-lg" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="cob-atr-calculado js-atr-calculado {{ '' if f.vencimiento_calculado else 'd-none' }}"
+               title="No hay un vencimiento cargado: se calcula con la entrega más el plazo de pago">Calculado</div>
+        </td>
+        <td class="js-atr-dias">
+          {%- if f.dias_atraso is none -%}
+            <span class="text-muted">-</span>
+          {%- else -%}
+            <span class="badge bg-danger">Atraso {{ f.dias_atraso }} día(s)</span>
+          {%- endif -%}
+        </td>
+        <td class="cob-atr-cobro">
+          <input type="text" name="fecha_cobro_efectiva" class="form-control form-control-sm js-atr-fecha"
+                 value="{{ c.fecha_cobro_efectiva|fecha_iso }}" data-guardado="{{ c.fecha_cobro_efectiva|fecha_iso }}"
+                 placeholder="DD/MM/AAAA" autocomplete="off"
+                 aria-label="Cobro efectivo de {{ cliente }} con {{ empresa }}">
+        </td>
+        <td class="js-atr-status">
+          {%- if f.parcial %}<span class="badge bg-warning text-dark me-1">PARCIAL</span>{% endif -%}
+          <span class="badge bg-danger">{{ f.estado|replace('_', ' ') }}</span>
+        </td>
+        <td class="text-end cob-atr-acciones">
+          <div class="cob-atr-acciones-wrap">
+            <button type="button" class="btn btn-sm btn-success js-atr-cobrado">Cobrado</button>
+            <div class="dropdown">
+              <button type="button" class="btn btn-sm btn-outline-secondary js-atr-menu" data-bs-toggle="dropdown"
+                      aria-expanded="false" title="Más acciones" aria-label="Más acciones de {{ cliente }} con {{ empresa }}">
+                <i class="bi bi-three-dots-vertical" aria-hidden="true"></i>
+              </button>
+              {# data-order-id en cada item: con el menu abierto, app.js lo cuelga
+                 de <body> y desde ahi no se llega a la fila con closest(). #}
+              <ul class="dropdown-menu dropdown-menu-end">
+                <li><button type="button" class="dropdown-item js-atr-editar" data-order-id="{{ o.id }}">Editar</button></li>
+                <li><button type="button" class="dropdown-item js-atr-alerta" data-order-id="{{ o.id }}">Marcar como visto</button></li>
+                <li><hr class="dropdown-divider"></li>
+                {% for dias in (1, 7, 30) %}
+                <li><button type="button" class="dropdown-item js-atr-alerta" data-order-id="{{ o.id }}" data-dias="{{ dias }}">Posponer {{ dias }} {{ 'día' if dias == 1 else 'días' }}</button></li>
+                {% endfor %}
+              </ul>
+            </div>
+          </div>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="text-center text-muted py-3">Sin cobranzas atrasadas</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>

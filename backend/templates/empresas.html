@@ -1,5 +1,6 @@
 {% extends 'layout.html' %}
 {% block content %}
+{% import '_cobranzas_atrasadas.html' as cob_atr %}
 <style>
   .empresas-title { color: #0f766e; }
   .empresa-search-input { min-width: 320px; max-width: 420px; }
@@ -57,46 +58,12 @@
       -webkit-overflow-scrolling: touch;
     }
     #empresas-table { min-width: 640px; }
-    /* ── EL AIRE VERTICAL DE LAS FILAS ─────────────────────────────────────
-       SINTOMA MEDIDO a 390x844: el texto pegado al techo de la celda y ~30px
-       de vacio debajo, en TODAS las filas.
-
-       DIAGNOSTICO (scratchpad/diag_aire.py, celda por celda):
-         alto de fila = 52.9px
-         padding      = 4.46 + 4.46 = 8.9px
-         quien manda  = la celda "Alertas", con un <button> de 44px de alto
-         texto real   = 15.4px (una linea, line-height 1.28)
-         => 52.9 - 8.9 - 15.4 = 28.6px de aire en las celdas de texto.
-
-       NO ERA EL PADDING. `.table-relaxed th,td{padding:.75rem 1.35rem}` de
-       arriba esta pisado en mobile: el padding computado es 4.46px, o sea casi
-       nada. Y la fila NO se puede achicar: 44 + 8.9 = 52.9 es exactamente el
-       piso tactil de 44px del boton de alertas mas el padding. Apretarla mas
-       habria sido romper ese piso.
-
-       LA CAUSA ES EL `vertical-align: top` DE ESTE MISMO BLOQUE. La tabla pide
-       `align-middle` en su propio markup y app.css dice
-       `.table td,.table th{vertical-align:middle}`, pero este selector con ID
-       le gana a los dos. Con la altura de la fila fijada por el boton de 44px,
-       `top` amontona TODO el sobrante abajo del texto en vez de repartirlo. El
-       vacio es el mismo; lo que cambia es que asi se lee como un error de
-       maquetado en vez de como padding.
-
-       POR QUE NO SE PONE `middle` A SECAS: el `top` tenia una razon. La primera
-       celda contiene el panel de alertas (.js-alertas-list), que el JS
-       despliega sacandole `d-none`. Desplegado, la fila pasa de 52.9px a varios
-       cientos, y ahi centrar "Marcelo" o "Buenos Aires" en el medio de ese
-       bloque es peor que pegarlo arriba. Por eso se centra SOLO con el panel
-       colapsado, que es el 100% del tiempo hasta que alguien toca el boton.
-       `:has()` es Safari 15.4+ / Chrome 105+ y ya se usa en
-       _blindaje_mobile.html; si un navegador viejo lo ignora, la regla se
-       descarta y volvemos al `top` de siempre.                                */
     #empresas-table th,
     #empresas-table td {
       white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
-      vertical-align: top;
+      vertical-align: middle;
       line-height: 1.28;
     }
 
@@ -116,10 +83,6 @@
       word-break: normal;
     }
 
-
-    #empresas-table tbody tr:not(:has(.js-alertas-list:not(.d-none))) > td {
-      vertical-align: middle;
-    }
     #empresas-table td:nth-child(1),
     #empresas-table td:nth-child(2) {
       min-width: 170px;
@@ -221,115 +184,10 @@
         <tbody>
         {% for e in items %}
           {% set marca_val = (e.marca if e.marca and e.marca|lower != 'none' else '') %}
-          {% set company_alerts = alerts_by_company[e.id] if alerts_by_company is defined and alerts_by_company and (e.id in alerts_by_company) else [] %}
-          {% set total_alerts = company_alerts|length %}
+          {% set total_alerts = alert_counts.get(e.id, 0) %}
           <tr data-marca="{{ marca_val|lower }}" data-razon="{{ (e.nombre or '')|lower }}" data-has-alertas="{{ '1' if total_alerts > 0 else '0' }}" data-alertas-count="{{ total_alerts }}">
             <td>
               <div>{{ marca_val or '-' }}</div>
-              <div class="mt-2 d-none js-alertas-list" data-company-id="{{ e.id }}">
-                {% if total_alerts > 0 %}
-                  <div class="d-flex flex-column gap-2">
-                    {% for a in company_alerts %}
-                      <div class="d-flex flex-column gap-2 js-alerta-item" data-client-id="{{ a.client_id }}" data-order-id="{{ a.order_id }}" data-kind="{{ a.kind }}" data-message="{{ a.message }}" data-severity="{{ a.severity }}" data-company="{{ a.company }}">
-                        <div class="d-flex flex-wrap gap-2 align-items-center">
-                          <span class="badge {{ 'bg-danger' if a.severity=='danger' else 'bg-warning text-dark' }}">{{ a.client_name }}: {{ a.message }}</span>
-                          <button type="button" class="btn btn-sm btn-success rounded-circle js-alerta-action" data-action="visto" data-client-id="{{ a.client_id }}" data-order-id="{{ a.order_id }}" data-kind="{{ a.kind }}" aria-label="Marcar alerta como vista" title="Visto">
-                            <i class="bi bi-check-lg"></i>
-                          </button>
-                          <div class="dropdown">
-                            <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Posponer</button>
-                            <ul class="dropdown-menu dropdown-menu-end">
-                              <li><button type="button" class="dropdown-item js-alerta-action" data-action="snooze" data-days="1" data-client-id="{{ a.client_id }}" data-order-id="{{ a.order_id }}" data-kind="{{ a.kind }}">1 día</button></li>
-                              <li><button type="button" class="dropdown-item js-alerta-action" data-action="snooze" data-days="7" data-client-id="{{ a.client_id }}" data-order-id="{{ a.order_id }}" data-kind="{{ a.kind }}">7 días</button></li>
-                              <li><button type="button" class="dropdown-item js-alerta-action" data-action="snooze" data-days="30" data-client-id="{{ a.client_id }}" data-order-id="{{ a.order_id }}" data-kind="{{ a.kind }}">30 días</button></li>
-                            </ul>
-                          </div>
-                        </div>
-
-                        {% if a.kind == 'COBRANZA' %}
-                          <div class="border rounded-3 p-2 bg-white">
-                            <div class="small text-muted mb-2">Detalle (Cobranzas)</div>
-                            <div class="row g-2 align-items-end">
-                              <div class="col-12 col-md-3">
-                                <label class="form-label small mb-1">Entrega efectiva</label>
-                                <input type="text" class="form-control form-control-sm js-alert-cob-entrega" value="{{ a.cob_entrega_efectiva or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                              </div>
-                              <div class="col-12 col-md-3">
-                                <label class="form-label small mb-1">Monto</label>
-                                <div class="input-group input-group-sm">
-                                  <span class="input-group-text">$</span>
-                                  <input type="text" class="form-control form-control-sm js-alert-cob-monto" value="{{ a.cob_monto or '' }}" inputmode="numeric" data-order-id="{{ a.order_id }}">
-                                </div>
-                              </div>
-                              <div class="col-12 col-md-3">
-                                <label class="form-label small mb-1">Forma de pago</label>
-                                <select class="form-select form-select-sm js-alert-cob-forma" data-order-id="{{ a.order_id }}">
-                                  <option value="" {{ 'selected' if not a.cob_forma_pago else '' }}>-</option>
-                                  <option value="EFECTIVO" {{ 'selected' if a.cob_forma_pago=='EFECTIVO' else '' }}>Efectivo</option>
-                                  <option value="CHEQUE" {{ 'selected' if a.cob_forma_pago=='CHEQUE' else '' }}>Cheque</option>
-                                  <option value="TRANSFERENCIA" {{ 'selected' if a.cob_forma_pago=='TRANSFERENCIA' else '' }}>Transferencia</option>
-                                  <option value="NO_SE_SABE" {{ 'selected' if a.cob_forma_pago=='NO_SE_SABE' else '' }}>No se sabe</option>
-                                </select>
-                              </div>
-                              <div class="col-12 col-md-3">
-                                <label class="form-label small mb-1">Vencimiento</label>
-                                <input type="text" class="form-control form-control-sm js-alert-cob-estimado" value="{{ a.cob_pago_estimado or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                              </div>
-                              <div class="col-12 col-md-3">
-                                <label class="form-label small mb-1">Cobro efectivo</label>
-                                <input type="text" class="form-control form-control-sm js-alert-cob-cobro" value="{{ a.cob_cobro_efectivo or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                              </div>
-                              <div class="col-12 col-md-9">
-                                <div class="d-flex flex-wrap gap-2 justify-content-end">
-                                  <button type="button" class="btn btn-sm btn-outline-primary js-alert-save" data-kind="COBRANZA" data-order-id="{{ a.order_id }}">Guardar</button>
-                                  <button type="button" class="btn btn-sm btn-success js-alert-mark" data-kind="COBRANZA" data-order-id="{{ a.order_id }}">Cobrado</button>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        {% elif a.kind == 'MERCADERIA' %}
-                          <div class="border rounded-3 p-2 bg-white">
-                            <div class="small text-muted mb-2">Detalle (Status mercadería)</div>
-                            {% if a.st_has_logistics %}
-                              <div class="row g-2 align-items-end">
-                                <div class="col-12 col-md-3">
-                                  <label class="form-label small mb-1">Fecha compra</label>
-                                  <input type="text" class="form-control form-control-sm js-alert-st-compra" value="{{ a.st_fecha_compra or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                                </div>
-                                <div class="col-12 col-md-3">
-                                  <label class="form-label small mb-1">Entrega estimada</label>
-                                  <input type="text" class="form-control form-control-sm js-alert-st-estimada" value="{{ a.st_entrega_estimada or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                                </div>
-                                <div class="col-12 col-md-3">
-                                  <label class="form-label small mb-1">Entrega efectiva</label>
-                                  <input type="text" class="form-control form-control-sm js-alert-st-entrega" value="{{ a.st_entrega_efectiva or '' }}" placeholder="YYYY-MM-DD" data-order-id="{{ a.order_id }}">
-                                </div>
-                                <div class="col-12 col-md-3">
-                                  <label class="form-label small mb-1">Monto</label>
-                                  <div class="input-group input-group-sm">
-                                    <span class="input-group-text">$</span>
-                                    <input type="text" class="form-control form-control-sm js-alert-st-precio" value="{{ a.st_precio or '' }}" inputmode="numeric" data-order-id="{{ a.order_id }}">
-                                  </div>
-                                </div>
-                                <div class="col-12">
-                                  <div class="d-flex flex-wrap gap-2 justify-content-end">
-                                    <button type="button" class="btn btn-sm btn-outline-primary js-alert-save" data-kind="MERCADERIA" data-order-id="{{ a.order_id }}">Guardar</button>
-                                    <button type="button" class="btn btn-sm btn-success js-alert-mark" data-kind="MERCADERIA" data-order-id="{{ a.order_id }}">Entregado</button>
-                                  </div>
-                                </div>
-                              </div>
-                            {% else %}
-                              <div class="text-muted small">Este pedido no tiene registro de Status. Abrí Status y cargalo para poder editar desde acá.</div>
-                            {% endif %}
-                          </div>
-                        {% endif %}
-                      </div>
-                    {% endfor %}
-                  </div>
-                {% else %}
-                  <span class="text-muted">-</span>
-                {% endif %}
-              </div>
             </td>
             <td>
               <div class="fw-semibold">{{ e.nombre or '-' }}</div>
@@ -337,12 +195,7 @@
             <td>{{ e.demora_despacho_promedio_dias if e.demora_despacho_promedio_dias is not none else '-' }}</td>
             <td>{{ e.plazo_pago_promedio_dias if e.plazo_pago_promedio_dias is not none else '-' }}</td>
             <td>
-              <button type="button" class="btn btn-sm btn-outline-secondary js-toggle-alertas" data-company-id="{{ e.id }}" style="border-radius: 999px; padding-inline: 0.85rem; font-weight: 500; color:#0f766e; border-color:#0f766e;">
-                Ver
-                <span class="js-company-alert-wrap {{ '' if total_alerts > 0 else 'd-none' }}" data-company-id="{{ e.id }}">
-                  (<span class="text-danger fw-bold js-company-alert-count" data-company-id="{{ e.id }}">{{ total_alerts }}</span>)
-                </span>
-              </button>
+              {{ cob_atr.boton_ver('empresa', e.id, e.nombre or '-', total_alerts, url_for('main.empresas_cobranzas_atrasadas', company_id=e.id)) }}
             </td>
             <td class="text-end col-actions">
               <div class="dropdown d-inline-block">
@@ -795,269 +648,6 @@
 })();
 </script>
 <script>
-// Toggle y acciones de alertas en empresas (usa endpoints de clientes)
-(function(){
-  function postForm(url, data){
-    var form = new URLSearchParams();
-    Object.keys(data || {}).forEach(function(k){
-      if (data[k] !== undefined && data[k] !== null) form.append(k, data[k]);
-    });
-    return fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: form.toString(),
-      credentials: 'same-origin'
-    }).then(function(r){ return r.json(); });
-  }
-
-  function postFormSimple(url, data){
-    var form = new URLSearchParams();
-    Object.keys(data || {}).forEach(function(k){
-      if (data[k] !== undefined && data[k] !== null) form.append(k, data[k]);
-    });
-    return fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-        'X-Requested-With': 'XMLHttpRequest'
-      },
-      body: form.toString(),
-      credentials: 'same-origin'
-    }).then(function(r){ return r.json(); });
-  }
-
-  function findVal(root, selector){
-    var el = root.querySelector(selector);
-    return el ? (el.value || '').trim() : '';
-  }
-
-  function moneyVal(v){
-    return (v || '').toString().replace(/\D+/g, '');
-  }
-  function getCompanyCount(companyId){
-    var el = document.querySelector('.js-company-alert-count[data-company-id="' + companyId + '"]');
-    if (!el) return 0;
-    var v = parseInt(el.textContent || '0', 10);
-    return isNaN(v) ? 0 : v;
-  }
-  function setCompanyCount(companyId, n){
-    var el = document.querySelector('.js-company-alert-count[data-company-id="' + companyId + '"]');
-    var wrap = document.querySelector('.js-company-alert-wrap[data-company-id="' + companyId + '"]');
-    if (el) el.textContent = String(Math.max(0, n));
-    if (wrap){
-      wrap.classList.toggle('d-none', !(n > 0));
-    }
-  }
-  function getTotalCount(){
-    var el = document.getElementById('totalAlertasCount');
-    if (!el) return 0;
-    var v = parseInt(el.textContent || '0', 10);
-    return isNaN(v) ? 0 : v;
-  }
-  function setTotalCount(n){
-    var el = document.getElementById('totalAlertasCount');
-    var wrap = document.getElementById('totalAlertasWrap');
-    if (el) el.textContent = String(Math.max(0, n));
-    if (wrap) wrap.classList.toggle('d-none', !(n > 0));
-  }
-
-  document.addEventListener('click', function(e){
-    var btn = e.target;
-    if (btn && (!btn.classList || !btn.classList.contains('js-alert-save'))){
-      if (btn.closest) btn = btn.closest('.js-alert-save');
-    }
-    if (!btn || !btn.classList || !btn.classList.contains('js-alert-save')) return;
-    e.preventDefault();
-    var orderId = btn.getAttribute('data-order-id');
-    var kind = btn.getAttribute('data-kind');
-    if (!orderId || !kind) return;
-    var item = btn.closest('.js-alerta-item');
-    if (!item) return;
-    btn.disabled = true;
-
-    var companyPanel = item.closest('.js-alertas-list');
-    var companyId = companyPanel ? companyPanel.getAttribute('data-company-id') : null;
-
-    if (kind === 'COBRANZA'){
-      var payload = {
-        monto: moneyVal(findVal(item, '.js-alert-cob-monto')),
-        forma_pago: findVal(item, '.js-alert-cob-forma'),
-        pago_estimado: findVal(item, '.js-alert-cob-estimado'),
-        fecha_entrega_efectiva: findVal(item, '.js-alert-cob-entrega'),
-        fecha_cobro_efectiva: findVal(item, '.js-alert-cob-cobro')
-      };
-      postFormSimple('/cobranzas/' + orderId + '/update', payload).then(function(resp){
-        btn.disabled = false;
-        if (resp && resp.ok){
-          if (window.showToast) window.showToast('Cobranza actualizada', 'success');
-          if (payload.fecha_cobro_efectiva && companyId){
-            item.remove();
-            setCompanyCount(companyId, getCompanyCount(companyId) - 1);
-            setTotalCount(getTotalCount() - 1);
-          }
-        } else {
-          if (window.showToast) window.showToast('No se pudo actualizar la cobranza', 'danger');
-        }
-      }).catch(function(){
-        btn.disabled = false;
-        if (window.showToast) window.showToast('Error de conexión al actualizar', 'danger');
-      });
-    } else if (kind === 'MERCADERIA'){
-      var payload2 = {
-        fecha_compra: findVal(item, '.js-alert-st-compra'),
-        fecha_entrega_estimada: findVal(item, '.js-alert-st-estimada'),
-        fecha_entrega_efectiva: findVal(item, '.js-alert-st-entrega'),
-        precio: moneyVal(findVal(item, '.js-alert-st-precio'))
-      };
-      postFormSimple('/status/' + orderId + '/update', payload2).then(function(resp){
-        btn.disabled = false;
-        if (resp && resp.ok){
-          if (window.showToast) window.showToast('Status actualizado', 'success');
-          if (payload2.fecha_entrega_efectiva && companyId){
-            item.remove();
-            setCompanyCount(companyId, getCompanyCount(companyId) - 1);
-            setTotalCount(getTotalCount() - 1);
-          }
-        } else {
-          if (window.showToast) window.showToast('No se pudo actualizar el status', 'danger');
-        }
-      }).catch(function(){
-        btn.disabled = false;
-        if (window.showToast) window.showToast('Error de conexión al actualizar', 'danger');
-      });
-    } else {
-      btn.disabled = false;
-    }
-  });
-
-  document.addEventListener('click', function(e){
-    var btn = e.target;
-    if (btn && (!btn.classList || !btn.classList.contains('js-alert-mark'))){
-      if (btn.closest) btn = btn.closest('.js-alert-mark');
-    }
-    if (!btn || !btn.classList || !btn.classList.contains('js-alert-mark')) return;
-    e.preventDefault();
-    var orderId = btn.getAttribute('data-order-id');
-    var kind = btn.getAttribute('data-kind');
-    if (!orderId || !kind) return;
-    var item = btn.closest('.js-alerta-item');
-    var companyPanel = item ? item.closest('.js-alertas-list') : null;
-    var companyId = companyPanel ? companyPanel.getAttribute('data-company-id') : null;
-    btn.disabled = true;
-    var url = null;
-    if (kind === 'COBRANZA') url = '/cobranzas/' + orderId + '/cobrar';
-    if (kind === 'MERCADERIA') url = '/status/' + orderId + '/entregar';
-    if (!url){ btn.disabled = false; return; }
-    postFormSimple(url, {}).then(function(resp){
-      btn.disabled = false;
-      if (resp && resp.ok){
-        if (window.showToast) window.showToast(kind === 'COBRANZA' ? 'Marcado como cobrado' : 'Marcado como entregado', 'success');
-        if (item && item.parentNode && companyId){
-          item.remove();
-          setCompanyCount(companyId, getCompanyCount(companyId) - 1);
-          setTotalCount(getTotalCount() - 1);
-        }
-      } else {
-        if (window.showToast) window.showToast('No se pudo completar la acción', 'danger');
-      }
-    }).catch(function(){
-      btn.disabled = false;
-      if (window.showToast) window.showToast('Error de conexión al procesar la acción', 'danger');
-    });
-  });
-  function updateRowAttrs(companyId, newCount){
-    var row = document.querySelector('#empresas-table tbody tr button.js-toggle-alertas[data-company-id="' + companyId + '"]');
-    if (!row) return;
-    var tr = row.closest('tr');
-    if (!tr) return;
-    tr.setAttribute('data-alertas-count', String(Math.max(0, newCount)));
-    tr.setAttribute('data-has-alertas', (newCount > 0) ? '1' : '0');
-  }
-
-  document.addEventListener('click', function(e){
-    var btn = e.target;
-    if (btn && (!btn.classList || !btn.classList.contains('js-toggle-alertas'))){
-      if (btn.closest) btn = btn.closest('.js-toggle-alertas');
-    }
-    if (!btn || !btn.classList || !btn.classList.contains('js-toggle-alertas')) return;
-    var companyId = btn.getAttribute('data-company-id');
-    if (!companyId) return;
-    var panel = document.querySelector('.js-alertas-list[data-company-id="' + companyId + '"]');
-    if (!panel) return;
-    panel.classList.toggle('d-none');
-  });
-
-  document.addEventListener('click', function(e){
-    var btn = e.target;
-    if (btn && (!btn.classList || !btn.classList.contains('js-alerta-action'))){
-      if (btn.closest) btn = btn.closest('.js-alerta-action');
-    }
-    if (!btn || !btn.classList || !btn.classList.contains('js-alerta-action')) return;
-    e.preventDefault();
-
-    var action = btn.getAttribute('data-action') || '';
-    var clientId = btn.getAttribute('data-client-id');
-    var orderId = btn.getAttribute('data-order-id');
-    var kind = btn.getAttribute('data-kind');
-    if (!action || !clientId || !orderId || !kind) return;
-
-    var url = null;
-    var payload = { client_id: clientId, order_id: orderId, kind: kind };
-    if (action === 'visto'){
-      url = "{{ url_for('main.clientes_alertas_visto') }}";
-    } else if (action === 'snooze'){
-      url = "{{ url_for('main.clientes_alertas_snooze') }}";
-      payload.days = btn.getAttribute('data-days') || '';
-    } else {
-      return;
-    }
-
-    var item = btn.closest('.js-alerta-item');
-    if (item){
-      payload.message = item.getAttribute('data-message') || '';
-      payload.severity = item.getAttribute('data-severity') || '';
-      payload.company = item.getAttribute('data-company') || '';
-    }
-
-    btn.disabled = true;
-    postForm(url, payload).then(function(resp){
-      if (!resp || !resp.ok){
-        btn.disabled = false;
-        var msg = (resp && resp.error) ? ('No se pudo procesar la alerta: ' + resp.error) : 'No se pudo procesar la alerta.';
-        if (resp && resp.hint) msg += ' ' + resp.hint;
-        if (window.showToast) window.showToast(msg, 'danger');
-        return;
-      }
-
-      // Quitar item de la lista
-      if (item) item.remove();
-
-      // Determinar company_id desde el panel contenedor
-      var panel = btn.closest('.js-alertas-list');
-      var companyId = panel ? panel.getAttribute('data-company-id') : null;
-      if (companyId){
-        var newCompanyCount = getCompanyCount(companyId) - 1;
-        setCompanyCount(companyId, newCompanyCount);
-        updateRowAttrs(companyId, newCompanyCount);
-      }
-      setTotalCount(getTotalCount() - 1);
-
-      // Si ya no quedan items, ocultar el panel y mostrar '-'
-      if (panel){
-        var remaining = panel.querySelectorAll('.js-alerta-item').length;
-        if (remaining <= 0){
-          panel.innerHTML = '<span class="text-muted">-</span>';
-          panel.classList.add('d-none');
-        }
-      }
-    }).catch(function(){
-      btn.disabled = false;
-      if (window.showToast) window.showToast('Error de conexión al procesar la alerta.', 'danger');
-    });
-  });
-})();
-</script>
-<script>
 // Ordenar tablas en modales (Clientes de empresa) por click en encabezados
 (function(){
   function getCellValue(tr, idx){
@@ -1440,4 +1030,5 @@
   });
 })();
 </script>
+{{ cob_atr.recursos() }}
 {% endblock %}
