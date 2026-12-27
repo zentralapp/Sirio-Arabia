@@ -2,6 +2,8 @@ from flask import Blueprint, render_template, request, redirect, url_for, jsonif
 
 from flask import current_app
 
+from werkzeug.exceptions import BadRequest
+
 from flask import session
 
 from datetime import date, datetime, timedelta
@@ -63,6 +65,7 @@ from flask_login import current_user
 
 from ..utils.company_products import parse_dynamic_table, read_dataframe_from_bytes, validate_filename
 
+from ..utils.montos import MontoInvalido, parse_monto
 from ..utils.search import client_search_filter, company_search_filter, normalize_term, unaccent_lower
 
 
@@ -1095,56 +1098,13 @@ def _only_digits(v: str) -> str:
 
 
 
-def _parse_money_like(raw: str) -> float:
-
-    s = (raw or "").strip()
-
-    if not s:
-
-        return 0.0
-
-    s = s.replace(" ", "")
-
-    if "," in s and "." in s:
-
-        s = s.replace(".", "").replace(",", ".")
-
-    elif "," in s:
-
-        s = s.replace(",", ".")
-
-    else:
-
-        if "." in s:
-
-            try:
-
-                parts = s.split(".")
-
-                all_digits = all((p.isdigit() or p == "") for p in parts)
-
-                last = parts[-1] if parts else ""
-
-                if all_digits and (len(parts) > 2 or len(last) == 3):
-
-                    s = "".join(parts)
-
-            except Exception:
-
-                pass
-
-    s = "".join([ch for ch in s if (ch.isdigit() or ch in [".", "-"])])
-
-    try:
-
-        return float(s)
-
-    except Exception:
-
-        return 0.0
-
-
-
+@bp.app_errorhandler(MontoInvalido)
+def _monto_invalido(err):
+    """Un importe que no se entiende no se guarda: 400 con el motivo, como los abort(400, ...)."""
+    db.session.rollback()
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (request.headers.get("Accept") or ""):
+        return jsonify({"ok": False, "error": str(err)}), 400
+    return BadRequest(str(err)).get_response()
 
 
 def _balance_owner_user_id():
@@ -1365,9 +1325,9 @@ def api_cobranzas_set_saldo_historico():
 
 
 
-    desired_total = _parse_money_like(desired_total_raw)
+    desired_total = parse_monto(desired_total_raw, con_signo=True)
 
-    computed_total = _parse_money_like(computed_raw)
+    computed_total = parse_monto(computed_raw, con_signo=True)
 
     adjustment = float(desired_total or 0.0) - float(computed_total or 0.0)
 
@@ -1590,76 +1550,6 @@ def usuarios_salir_soporte():
     session.pop("impersonate_user_id", None)
 
     return redirect(url_for("main.usuarios"))
-
-
-
-
-
-def _parse_amount_like(s: str):
-
-    s = (s or "").strip()
-
-    if s == "":
-
-        return None
-
-    s = s.replace(" ", "")
-
-    if "," in s and "." in s:
-
-        s = s.replace(".", "").replace(",", ".")
-
-    else:
-
-        if "," in s:
-
-            s = s.replace(",", ".")
-
-        else:
-
-            parts = s.split(".")
-
-            # Si hay puntos y el último grupo tiene 3 dígitos, asumir miles (p.ej. 3.040 o 1.245.340)
-
-            # y eliminar los puntos. Esto evita que float("3.040") se convierta en 3.04.
-
-            try:
-
-                if len(parts) > 1:
-
-                    last = parts[-1]
-
-                    if last.isdigit() and len(last) == 3 and all(p.isdigit() for p in parts):
-
-                        s = "".join(parts)
-
-                    elif len(parts) > 2:
-
-                        # múltiples puntos (sin coma): casi seguro miles
-
-                        if all(p.isdigit() for p in parts):
-
-                            s = "".join(parts)
-
-            except Exception:
-
-                pass
-
-    try:
-
-        return float(s)
-
-    except Exception:
-
-        try:
-
-            digits = _only_digits(s)
-
-            return float(digits) if digits != "" else None
-
-        except Exception:
-
-            return None
 
 
 
@@ -10813,13 +10703,7 @@ def api_pedidos_drafts_upsert():
 
         d.forma_pago = None
 
-    try:
-
-        d.precio_final = _parse_amount_like(request.form.get("precio_final"))
-
-    except Exception:
-
-        pass
+    d.precio_final = parse_monto(request.form.get("precio_final"))
 
 
 
@@ -10927,7 +10811,7 @@ def historial_update(order_id: int):
 
     descripcion = request.form.get("descripcion")
 
-    monto = request.form.get("monto", type=float)
+    monto = parse_monto(request.form.get("monto"))
 
     entrega_efectiva_raw = (request.form.get("fecha_entrega_efectiva") or "").strip()
     entrega_efectiva_present = ("fecha_entrega_efectiva" in request.form)
@@ -11059,7 +10943,7 @@ def pedidos_create():
 
     precio_final_raw = request.form.get("precio_final")
 
-    precio_final = _parse_amount_like(precio_final_raw)
+    precio_final = parse_monto(precio_final_raw)
 
     forma_pago = (request.form.get("forma_pago") or "").strip().upper() or None
 
@@ -11153,7 +11037,9 @@ def pedidos_create():
 
         order.descripcion = descripcion
 
-        order.precio_final = precio_final
+        # Al editar, un monto sin tocar no viene en el form: queda el que estaba.
+        if precio_final_raw is not None:
+            order.precio_final = precio_final
 
         order.forma_pago = forma_pago_enum
 
@@ -11267,7 +11153,8 @@ def pedidos_create():
 
         logistics.descripcion = descripcion
 
-        logistics.precio = precio_final
+        if precio_final_raw is not None:
+            logistics.precio = precio_final
 
         logistics.forma_pago = order.forma_pago
 
@@ -11281,7 +11168,7 @@ def pedidos_create():
 
                                     fecha_entrega_estimada=fecha_estimada, nota=nota, descripcion=descripcion,
 
-                                    precio=precio_final, forma_pago=order.forma_pago, forma_pago_detalle=order.forma_pago_detalle)
+                                    precio=order.precio_final, forma_pago=order.forma_pago, forma_pago_detalle=order.forma_pago_detalle)
 
         db.session.add(logistics)
 
@@ -11621,13 +11508,9 @@ def status_update(order_id: int):
 
         precio_is_set = True
 
-        try:
-
-            precio = float(precio_raw) if str(precio_raw).strip() != "" else None
-
-        except Exception:
-
-            precio = None
+        precio = parse_monto(precio_raw)
+        # Vacío sobre un precio que ya estaba vacío = no lo tocaron: no pisar pedido ni cobranza.
+        precio_is_set = precio is not None or logistics.precio is not None
 
     forma_pago_raw = request.form.get("forma_pago")
 
@@ -13923,39 +13806,14 @@ def nueva_cobranza_create():
 
 
 
-    def _parse_amount_inline(s: str) -> float:
+    # Validar TODOS los importes antes de tocar nada: mas abajo varios errores se ignoran.
+    for campo, valores in request.form.lists():
+        if campo in ("order_monto", "order_credit_note", "order_retenciones") or campo.endswith("_amount"):
+            for valor in valores:
+                parse_monto(valor)
 
-        try:
-
-            s = (s or "").strip()
-
-            if not s:
-
-                return 0.0
-
-            s = s.replace(" ", "")
-
-            if "," in s and "." in s:
-
-                s = s.replace(".", "").replace(",", ".")
-
-            elif "," in s:
-
-                s = s.replace(",", ".")
-
-            val = float(s)
-
-            if val < 0:
-
-                return 0.0
-
-            return float(val)
-
-        except Exception:
-
-            return 0.0
-
-
+    def _parse_amount(s: str) -> float:
+        return parse_monto(s) or 0.0
 
     raw_nc = (request.form.get("order_credit_note") or "").strip()
 
@@ -13989,7 +13847,7 @@ def nueva_cobranza_create():
 
                 continue
 
-            amount_val = _parse_amount_inline(amount_raw)
+            amount_val = _parse_amount(amount_raw)
 
             if amount_val > 0:
 
@@ -14009,7 +13867,7 @@ def nueva_cobranza_create():
 
         if not items and (legacy_raw or "").strip():
 
-            legacy_val = _parse_amount_inline(legacy_raw)
+            legacy_val = _parse_amount(legacy_raw)
 
             if legacy_val > 0:
 
@@ -14560,34 +14418,6 @@ def nueva_cobranza_create():
         except Exception:
 
             return False
-
-
-
-    def _parse_amount(s: str) -> float:
-
-        s = (s or "").strip()
-
-        if not s:
-
-            return 0.0
-
-        s = s.replace(" ", "")
-
-        # Soportar formatos: 1234.56 / 1234,56 / 1.234,56
-
-        if "," in s and "." in s:
-
-            # asume '.' miles y ',' decimal
-
-            s = s.replace(".", "").replace(",", ".")
-
-        elif "," in s:
-
-            s = s.replace(",", ".")
-
-        return float(s)
-
-
 
     try:
 
@@ -16159,7 +15989,12 @@ def cobranzas_update(order_id: int):
 
     monto_present = ("monto" in request.form)
 
-    monto = request.form.get("monto", type=float)
+    monto = parse_monto(request.form.get("monto"))
+
+    # Vacío sobre una cobranza que ya no tenía monto = no lo tocaron: no borrar los precios
+    # del pedido y de logística. Borrar un monto que sí estaba sigue funcionando.
+    if monto is None and coll.monto is None:
+        monto_present = False
 
     forma_pago_raw = request.form.get("forma_pago")
 
@@ -16272,7 +16107,7 @@ def cobranzas_update(order_id: int):
 
     if monto_present:
 
-        # Si el input se vacía, el hidden llega como "" y request.form.get(..., type=float) devuelve None.
+        # Si el input se vacía, el hidden llega como "" y parse_monto devuelve None.
 
         # En ese caso, persistimos NULL para permitir limpiar el monto.
 
@@ -17017,7 +16852,7 @@ def pedidos_edit(order_id: int):
 
     precio_final_raw = request.form.get("precio_final")
 
-    precio_final = _parse_amount_like(precio_final_raw) if precio_final_raw is not None else None
+    precio_final = parse_monto(precio_final_raw)
 
     if precio_final_raw is not None:
 

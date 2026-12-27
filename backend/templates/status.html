@@ -288,8 +288,8 @@
               {% set tipo = (s.order.tipo_comprobante or 'FACTURA') %}
               <div class="input-group input-group-sm js-price-group {{ 'monto-factura' if tipo=='FACTURA' else 'monto-remito' }}">
                 <span class="input-group-text">$</span>
-                <input id="priceDisp{{ s.order.id }}" form="upd{{ s.order.id }}" type="text" class="form-control form-control-sm js-price js-currency" data-hidden="priceHid{{ s.order.id }}" data-raw="{{ s.precio or '' }}" value="" autocomplete="off" inputmode="numeric">
-                <input type="hidden" name="precio" id="priceHid{{ s.order.id }}" form="upd{{ s.order.id }}" value="">
+                <input id="priceDisp{{ s.order.id }}" form="upd{{ s.order.id }}" type="text" class="form-control form-control-sm js-price js-monto" data-hidden="priceHid{{ s.order.id }}" data-raw="{{ s.precio or '' }}" value="" autocomplete="off" inputmode="decimal">
+                <input type="hidden" name="precio" id="priceHid{{ s.order.id }}" form="upd{{ s.order.id }}" value="" disabled>
               </div>
             </td>
             <td>
@@ -609,18 +609,6 @@
   (function(){
     function mount(){
       // ...
-      function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-      function integerPart(v){
-        if (v == null) return '';
-        var s = String(v).trim().replace(/\s+/g,'');
-        // Caso servidor: 25000.00 o 25000,00 => tomar parte entera
-        var m = s.match(/^(\d+)([\.,]\d{1,2})?$/);
-        if (m) return m[1];
-        // Caso usuario con miles: quitar todo lo no numérico (puntos, comas)
-        return onlyDigits(s);
-      }
-      function fmtThousands(v){ if(!v) return ''; v = v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
       // Datepickers estéticos
       try {
         var nodes = document.querySelectorAll('input[data-datepicker]');
@@ -676,47 +664,7 @@
         });
       } catch(e) {}
 
-      // currency inputs: update hidden raw on input; format visible only on blur
-      document.querySelectorAll('.js-currency').forEach(function(el){
-        var hidId = el.getAttribute('data-hidden');
-        var hid = hidId ? document.getElementById(hidId) : null;
-        function setCaretByDigitIndex(formattedValue, digitIndex){
-          if (digitIndex <= 0) return 0;
-          var count = 0;
-          for (var i = 0; i < formattedValue.length; i++) {
-            if (/\d/.test(formattedValue.charAt(i))) {
-              count++;
-              if (count >= digitIndex) return i + 1;
-            }
-          }
-          return formattedValue.length;
-        }
-        var syncRaw = function(){ var raw = integerPart(el.value); if(hid) hid.value = raw; };
-        var syncFormat = function(){
-          var sel = (typeof el.selectionStart === 'number') ? el.selectionStart : null;
-          var digitsBefore = null;
-          if (sel != null) {
-            try { digitsBefore = onlyDigits((el.value || '').slice(0, sel)).length; } catch(e) { digitsBefore = null; }
-          }
-          var raw = integerPart(el.value);
-          var formatted = fmtThousands(raw);
-          el.value = formatted;
-          if (digitsBefore != null) {
-            var caret = setCaretByDigitIndex(formatted, digitsBefore);
-            try { el.setSelectionRange(caret, caret); } catch(e) {}
-          }
-        };
-        el.addEventListener('input', function(e){
-          if (e && e.isComposing) return;
-          syncRaw();
-          syncFormat();
-        });
-        el.addEventListener('blur', function(){ syncRaw(); syncFormat(); });
-        // init desde data-raw si existe
-        var initial = el.getAttribute('data-raw') || el.value;
-        el.value = fmtThousands(integerPart(initial));
-        syncRaw();
-      });
+      window.Montos.enlazarTodo();
 
       // autosubmit al cambiar fechas
       document.querySelectorAll('.js-entrega, .js-compra').forEach(function(el){
@@ -947,6 +895,9 @@
           return resp.json().catch(function(){ return { ok: resp.ok }; });
         }
         return resp.text().then(function(){ return { ok: resp.ok }; }).catch(function(){ return { ok: resp.ok }; });
+      }).then(function(data){
+        if (data) data.enviado = fd;
+        return data;
       });
     }
 
@@ -966,10 +917,11 @@
 
       fetchForm(form).then(function(data){
         var ok = !!(data && data.ok);
+        if (ok) window.Montos.guardado(form, data.enviado);
         if (btn) btn.disabled = false;
         showRowFlash(tr, ok);
         if (!ok) {
-          if (window.showToast) window.showToast('No se pudo actualizar', 'danger');
+          if (window.showToast) window.showToast((data && data.error) || 'No se pudo actualizar', 'danger');
           return;
         }
 

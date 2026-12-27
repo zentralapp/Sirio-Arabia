@@ -328,26 +328,13 @@
   }
 
   // ── Editar: entrega efectiva, monto y forma de pago ──────────────────────
-  function montoVisible(crudo){
-    return crudo ? Number(crudo).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
-  }
-  // "1.250.000,50" o "1250000.50" -> "1250000.50"; '' si esta vacio; null si no
-  // es un monto. Un punto seguido de tres digitos es separador de miles.
-  function leerMonto(texto){
-    var s = texto.replace(/[\s$]/g, '');
-    if (!s) return '';
-    if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s) || /^\d+(,\d{1,2})?$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
-    else if (!/^\d+\.\d{1,2}$/.test(s)) return null;
-    return Number(s).toFixed(2);
-  }
-
   function abrirEditar(fila){
     var el = document.getElementById('cobAtrEditar');
     var form = el.querySelector('form');
     mostrarError('');
     // static: el calendario queda dentro del modal, que retiene el foco.
     montarFechas(form, { static: true }).then(function(){ ponerFecha(form.fecha_entrega_efectiva, fila.dataset.entrega); });
-    form.monto.value = montoVisible(fila.dataset.monto);
+    Montos.poner(form.monto, Montos.visible(Montos.deServidor(fila.dataset.monto)));
     form.forma_pago.value = fila.dataset.forma;
     // Si lo guardado no esta entre las opciones queda en "-": comparar contra esto
     // y no contra la fila evita borrarlo sin que el usuario lo haya tocado.
@@ -363,7 +350,7 @@
     var fila = filaDe(document.getElementById('cobAtrEditar').dataset.orderId);
     if (!fila) return cerrarModal('cobAtrEditar');
     mostrarError('');
-    var monto = leerMonto(form.monto.value);
+    var monto = Montos.leer(form.monto.value);
     if (monto === null){
       mostrarError('El monto no es válido. Escribilo como 1.250.000,50');
       form.monto.focus();

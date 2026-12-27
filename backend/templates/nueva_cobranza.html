@@ -56,7 +56,7 @@
         </div>
         <div class="col-12 col-lg-3">
           <label class="form-label">Monto</label>
-          <input class="form-control js-only-number" id="orderMonto" name="order_monto" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off">
+          <input class="form-control js-monto" id="orderMonto" name="order_monto" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off">
         </div>
         <div class="col-12 col-lg-4">
           <label class="form-label">Nota de crédito</label>
@@ -130,7 +130,7 @@
             <div class="row g-2">
               <div class="col-12">
                 <label class="form-label mb-1">Monto</label>
-                <input class="form-control js-only-number" name="pm_efectivo_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
+                <input class="form-control js-monto" name="pm_efectivo_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
               </div>
               <div class="col-12">
                 <label class="form-label mb-1">Fecha</label>
@@ -156,7 +156,7 @@
             <div class="row g-2">
               <div class="col-12">
                 <label class="form-label mb-1">Monto</label>
-                <input class="form-control js-only-number" name="pm_transferencia_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
+                <input class="form-control js-monto" name="pm_transferencia_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
               </div>
               <div class="col-12">
                 <label class="form-label mb-1">Fecha</label>
@@ -186,7 +186,7 @@
             <div class="row g-2">
               <div class="col-12">
                 <label class="form-label mb-1">Monto</label>
-                <input class="form-control js-only-number" name="pm_echeq_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
+                <input class="form-control js-monto" name="pm_echeq_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
               </div>
               <div class="col-12">
                 <label class="form-label mb-1">Fecha</label>
@@ -216,7 +216,7 @@
             <div class="row g-2">
               <div class="col-12">
                 <label class="form-label mb-1">Monto</label>
-                <input class="form-control js-only-number" name="pm_cheque_terceros_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
+                <input class="form-control js-monto" name="pm_cheque_terceros_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
               </div>
               <div class="col-12">
                 <label class="form-label mb-1">Fecha</label>
@@ -246,7 +246,7 @@
             <div class="row g-2">
               <div class="col-12">
                 <label class="form-label mb-1">Monto</label>
-                <input class="form-control js-only-number" name="pm_cheque_propio_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
+                <input class="form-control js-monto" name="pm_cheque_propio_amount" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>
               </div>
               <div class="col-12">
                 <label class="form-label mb-1">Fecha</label>
@@ -451,34 +451,7 @@
     }
   }
 
-  function parseMoney(v){
-    try{
-      var s = String(v || '').trim();
-      if (!s) return 0;
-      s = s.replace(/\s+/g,'');
-      // soportar: 1234.56 / 1234,56 / 1.234,56
-      if (s.indexOf(',') !== -1 && s.indexOf('.') !== -1) {
-        s = s.replace(/\./g,'').replace(',', '.');
-      } else if (s.indexOf(',') !== -1) {
-        s = s.replace(',', '.');
-      } else if (s.indexOf('.') !== -1) {
-        // Si hay puntos y NO hay coma: puede ser miles (2.300 / 1.245.340)
-        try {
-          var parts = s.split('.');
-          var allDigits = parts.every(function(p){ return /^\d+$/.test(p); });
-          var last = parts[parts.length - 1] || '';
-          if (allDigits && (parts.length > 2 || last.length === 3)) {
-            s = parts.join('');
-          }
-        } catch(e0) {}
-      }
-      s = s.replace(/[^0-9.\-]/g,'');
-      var n = Number(s);
-      return isNaN(n) ? 0 : n;
-    }catch(e){
-      return 0;
-    }
-  }
+  function parseMoney(v){ return Montos.aNumero(v); }
 
   function createMoneyRow(kind, data, canRemove){
     var list = (kind === 'ret') ? document.getElementById('retList') : document.getElementById('ncList');
@@ -487,7 +460,7 @@
     row.className = 'multi-money-row';
     row.setAttribute('data-kind', kind);
     row.innerHTML = ''
-      + '<input class="form-control js-only-number" name="' + (kind === 'ret' ? 'ret_amount' : 'nc_amount') + '" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off">'
+      + '<input class="form-control js-monto" name="' + (kind === 'ret' ? 'ret_amount' : 'nc_amount') + '" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off">'
       + '<input class="form-control" name="' + (kind === 'ret' ? 'ret_concept' : 'nc_concept') + '" type="text" placeholder="Concepto (opcional)" autocomplete="off">'
       + '<button type="button" class="btn btn-sm btn-outline-secondary js-money-add" aria-label="Agregar"><i class="bi bi-plus-lg"></i></button>'
       + '<button type="button" class="btn btn-sm btn-outline-danger js-money-remove" aria-label="Eliminar"><i class="bi bi-x-lg"></i></button>';
@@ -853,7 +826,7 @@
       + '<div class="pm-extra-row">'
       + '  <div class="small text-muted" style="min-width:52px">Hist.</div>'
       + '  <div class="pm-col-amount">'
-      + '    <input class="form-control form-control-sm js-only-number" name="row_amount" type="text" data-method="' + String(prefix) + '" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>'
+      + '    <input class="form-control form-control-sm js-monto" name="row_amount" type="text" data-method="' + String(prefix) + '" inputmode="decimal" placeholder="0,00" autocomplete="off" disabled>'
       + '  </div>'
       + '  <div class="pm-col-date">'
       + '    <input class="form-control form-control-sm" name="row_due_date" type="text" placeholder="DD/MM/AAAA" disabled>'
@@ -1098,6 +1071,7 @@
     try {
       var fd = new FormData(form);
       fd.set('draft', '1');
+      if (orderMonto) fd.set('order_monto', Montos.leer(orderMonto.value) || '');
       // no autosave si viene como submit real
       try { fd.set('confirm_overpay', '0'); } catch(_) {}
       try {
@@ -1168,7 +1142,7 @@
       + '<div class="pm-extra-row">'
       + '  <div class="small text-muted" style="min-width:52px">#' + idx + '</div>'
       + '  <div class="pm-col-amount">'
-      + '    <input class="form-control form-control-sm js-only-number" name="row_amount" data-method="' + String(prefix) + '" inputmode="decimal" placeholder="0,00" autocomplete="off" readonly>'
+      + '    <input class="form-control form-control-sm js-monto" name="row_amount" data-method="' + String(prefix) + '" inputmode="decimal" placeholder="0,00" autocomplete="off" readonly>'
       + '  </div>'
       + '  <div class="pm-col-date">'
       + '    <input class="form-control form-control-sm" name="row_due_date" type="text" data-datepicker placeholder="DD/MM/AAAA" readonly>'
@@ -1438,6 +1412,7 @@
     try {
       // Guardar info del pedido para el resumen
       orderMonto.dataset.basePedido = String(o.monto != null ? o.monto : '0');
+      orderMonto.dataset.guardado = Montos.leer(orderMonto.value) || '';
       orderMonto.dataset.basePaid = String(o.total_paid != null ? o.total_paid : '0');
       orderMonto.dataset.baseCredit = String(o.total_credit != null ? o.total_credit : '0');
       orderMonto.dataset.baseRemaining = String(o.remaining != null ? o.remaining : '0');
@@ -1447,70 +1422,6 @@
     orderDesc.value = desc;
     updateResumen();
     try { loadHistoricalPayments(o.order_id); } catch(e_hist1) {}
-  }
-
-  function sanitizeNumericInput(el){
-    if (!el) return;
-    try{
-      var v = String(el.value || '');
-      // permitir dígitos + separadores decimal/miles
-      v = v.replace(/[^0-9.,]/g, '');
-      el.value = v;
-    }catch(e){}
-  }
-
-  function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-
-  function setCaretByDigitIndex(formattedValue, digitIndex){
-    if (digitIndex <= 0) return 0;
-    var count = 0;
-    for (var i = 0; i < formattedValue.length; i++) {
-      if (/\d/.test(formattedValue.charAt(i))) {
-        count++;
-        if (count >= digitIndex) return i + 1;
-      }
-    }
-    return formattedValue.length;
-  }
-
-  function fmtThousandsInt(intDigits){
-    if (!intDigits) return '';
-    intDigits = String(intDigits).replace(/^0+(?!$)/,'');
-    return intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  }
-
-  function formatMoneyLive(el){
-    if (!el) return;
-    var sel = (typeof el.selectionStart === 'number') ? el.selectionStart : null;
-    var digitsBefore = null;
-    if (sel != null) {
-      try { digitsBefore = onlyDigits((el.value || '').slice(0, sel)).length; } catch(e) { digitsBefore = null; }
-    }
-
-    var v = String(el.value || '');
-    // Sanear: permitir solo dígitos + '.' + ','
-    v = v.replace(/[^0-9.,]/g, '');
-
-    // Usar ',' como separador decimal (máx 2). Ignorar '.' ingresados (miles).
-    var hasComma = v.indexOf(',') !== -1;
-    var parts = v.split(',');
-    var intPart = onlyDigits(parts[0] || '');
-    var decPart = hasComma ? onlyDigits((parts[1] || '')).slice(0, 2) : '';
-    var formatted = fmtThousandsInt(intPart);
-    if (hasComma) {
-      formatted += ',' + decPart;
-      // permitir coma sola mientras el usuario la escribe
-      if (!decPart && /,$/.test(v)) {
-        formatted = fmtThousandsInt(intPart) + ',';
-      }
-    }
-
-    if (formatted === el.value) return;
-    el.value = formatted;
-    if (digitsBefore != null) {
-      var caret = setCaretByDigitIndex(formatted, digitsBefore);
-      try { el.setSelectionRange(caret, caret); } catch(e) {}
-    }
   }
 
   function updateResumen(){
@@ -1976,11 +1887,6 @@
 
   document.addEventListener('input', function(e){
     var t = e.target;
-    if (t && t.classList && t.classList.contains('js-only-number')) {
-      sanitizeNumericInput(t);
-      // Miles en vivo (sin esperar blur)
-      formatMoneyLive(t);
-    }
     if (t && t.id === 'orderMonto') {
       // Si el usuario edita el monto del pedido, reflejarlo en el dataset usado por confirmación
       try {
@@ -2000,7 +1906,7 @@
     if (t && _isMainPmAmountInput(t)) {
       sugerirSaldoRestanteEnMedioPago(t);
     }
-    if (t && t.classList && t.classList.contains('js-only-number')) {
+    if (t && t.classList && t.classList.contains('js-monto')) {
       try {
         if (String(t.value || '').trim()) {
           setTimeout(function(){ try { t.select(); } catch(_) {} }, 0);
@@ -2025,6 +1931,7 @@
     if (!t) return;
     if (t && t.name && (t.name.endsWith('_amount') || t.name === 'row_amount')) {
       try {
+        if (Montos.leer(t.value) === null) return;
         if (String(t.value || '').trim()) {
           t.value = fmtMoney(parseMoney(t.value));
         }
@@ -2033,6 +1940,7 @@
     }
     if (t && t.id === 'orderMonto') {
       try {
+        if (Montos.leer(t.value) === null) return;
         if (String(t.value || '').trim()) {
           t.value = fmtMoney(parseMoney(t.value));
         } else {
@@ -2043,6 +1951,7 @@
     }
     if (t && (t.name === 'nc_amount' || t.name === 'ret_amount')) {
       try {
+        if (Montos.leer(t.value) === null) return;
         if (String(t.value || '').trim()) {
           t.value = fmtMoney(parseMoney(t.value));
         } else {
@@ -2084,9 +1993,33 @@
   var draftId = document.getElementById('draftId');
   if (btnDraft && draftFlag && form){
     btnDraft.addEventListener('click', function(){
+      if (!Montos.comprobar(form)) return;
       try { form._isDraftSubmit = true; } catch(e0) {}
       draftFlag.value = '1';
       form.submit();
+    });
+  }
+
+  // Los importes viajan en forma canonica ("3040.00"), se envie el form como se envie
+  // (submit, Enter, form.submit() o el autoguardado). Ver static/js/montos.js.
+  if (form) {
+    form.addEventListener('formdata', function(ev){
+      var fd = ev.formData;
+      var porNombre = {};
+      Array.prototype.forEach.call(form.elements, function(el){
+        if (el.disabled || !el.matches('input.js-monto') || !el.name) return;
+        var c = Montos.leer(el.value);
+        (porNombre[el.name] = porNombre[el.name] || []).push(c === null ? el.value : c);
+      });
+      Object.keys(porNombre).forEach(function(nombre){
+        fd.delete(nombre);
+        porNombre[nombre].forEach(function(v){ fd.append(nombre, v); });
+      });
+      // Monto del pedido sin tocar: no se manda, salvo en un borrador, que lo guarda para mostrarlo.
+      if (orderMonto && orderSel && orderSel.value && orderMonto.dataset.guardado !== undefined
+          && draftFlag && draftFlag.value !== '1' && fd.get('order_monto') === orderMonto.dataset.guardado) {
+        fd.delete('order_monto');
+      }
     });
   }
 

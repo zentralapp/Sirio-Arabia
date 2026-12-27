@@ -220,7 +220,7 @@
 
     .table-cobranzas td.col-money .form-control { flex: 1 1 auto; width: 1%; min-width: 0; }
 
-    .table-cobranzas td.col-money input.js-cob-monto { width: 96px; max-width: 96px; flex: 0 0 96px; }
+    .table-cobranzas td.col-money input.js-cob-monto { width: 116px; max-width: 116px; flex: 0 0 116px; } /* entra 1.250.000,50 */
 
 
 
@@ -368,7 +368,7 @@
 
       .table-cobranzas th.col-money,
       .table-cobranzas td.col-money { width: 106px; min-width: 106px; }
-      .table-cobranzas td.col-money input.js-cob-monto { width: 80px; max-width: 80px; flex: 0 0 80px; }
+      .table-cobranzas td.col-money input.js-cob-monto { width: 108px; max-width: 108px; flex: 0 0 108px; } /* entra 1.250.000,50 */
       /* `@media (min-width:768px)` de app.css le pone min-width:140px al grupo
          de monto (ancho de escritorio) y eso pisaba el width:106px de la
          columna: medido, la tabla volvía de 983px a 1011px. */
@@ -530,9 +530,9 @@
       }
 
       #cobTable td.col-money input.js-cob-monto {
-        width: 84px;
-        max-width: 84px;
-        flex: 0 0 84px;
+        width: 108px;
+        max-width: 108px;
+        flex: 0 0 108px;
       }
 
       #cobTable td.col-date .form-control,
@@ -931,9 +931,9 @@
 
                   <span class="input-group-text">$</span>
 
-                  <input id="montoDisp{{ c.order.id }}" type="text" class="form-control form-control-sm js-cob-monto js-currency" data-hidden="montoHid{{ c.order.id }}" data-raw="{{ c.monto or '' }}" value="" autocomplete="off" inputmode="numeric" form="upd{{ c.order.id }}">
+                  <input id="montoDisp{{ c.order.id }}" type="text" class="form-control form-control-sm js-cob-monto js-monto" data-hidden="montoHid{{ c.order.id }}" data-raw="{{ c.monto or '' }}" value="" autocomplete="off" inputmode="decimal" form="upd{{ c.order.id }}">
 
-                  <input type="hidden" name="monto" id="montoHid{{ c.order.id }}" value="" form="upd{{ c.order.id }}">
+                  <input type="hidden" name="monto" id="montoHid{{ c.order.id }}" value="" form="upd{{ c.order.id }}" disabled>
 
                 </div>
 
@@ -1814,77 +1814,9 @@
 
 
 
-  function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-
-  function integerPart(v){
-
-    if (v == null) return '';
-
-    var s = String(v).trim();
-
-    if (!s) return '';
-
-    s = s.replace(/\s+/g, '');
-
-    // Normalizar: si viene con decimales (250000.00 / 250000,00), quedarse con la parte entera.
-
-    if (s.indexOf(',') !== -1) {
-
-      s = s.split(',')[0];
-
-      s = s.replace(/\./g, '');
-
-      return (onlyDigits(s) || '').replace(/^0+(?!$)/,'');
-
-    }
-
-    var m = s.match(/^(\d+)\.(\d{1,2})$/);
-
-    if (m) {
-
-      return (m[1] || '').replace(/^0+(?!$)/,'');
-
-    }
-
-    var parts = s.split('.');
-
-    if (parts.length > 1) {
-
-      var last = parts[parts.length - 1];
-
-      var allDigits = parts.every(function(p){ return /^\d+$/.test(p); });
-
-      if (allDigits && (parts.length > 2 || last.length === 3)) {
-
-        return (parts.join('') || '').replace(/^0+(?!$)/,'');
-
-      }
-
-    }
-
-    return (onlyDigits(s) || '').replace(/^0+(?!$)/,'');
-
-  }
-
-  function fmtThousands(v){ if(!v) return ''; v=v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
-
-
   function syncAndSubmit(formEl){
 
     if (!formEl) return;
-
-    formEl.querySelectorAll('.js-currency').forEach(function(inp){
-
-      var hidId = inp.getAttribute('data-hidden');
-
-      var hid = hidId ? document.getElementById(hidId) : null;
-
-      var raw = integerPart(String((inp.value != null) ? inp.value : (inp.getAttribute('data-raw') || '')));
-
-      if (hid) hid.value = raw;
-
-    });
 
     (formEl.requestSubmit ? formEl.requestSubmit() : formEl.submit());
 
@@ -1938,16 +1870,6 @@
 
           el.addEventListener('change', function(){
 
-            try{
-
-              var hidId = el.getAttribute('data-hidden');
-
-              var hid = hidId ? document.getElementById(hidId) : null;
-
-              if (hid) hid.value = integerPart(String(el.value||''));
-
-            }catch(e){}
-
             var f = resolveFormFromEl(el);
 
             syncAndSubmit(f);
@@ -1974,99 +1896,7 @@
 
 
 
-      // Currency formatting + hidden sync
-
-      function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-
-      function fmtThousands(v){ if(!v) return ''; v=v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
-
-
-      try {
-
-        root.querySelectorAll('.js-currency').forEach(function(el){
-
-          if (!bindOnce(el, 'currencyBound')) return;
-
-          var hid = document.getElementById(el.getAttribute('data-hidden'));
-
-          function setCaretByDigitIndex(formattedValue, digitIndex){
-
-            if (digitIndex <= 0) return 0;
-
-            var count = 0;
-
-            for (var i = 0; i < formattedValue.length; i++) {
-
-              if (/\d/.test(formattedValue.charAt(i))) {
-
-                count++;
-
-                if (count >= digitIndex) return i + 1;
-
-              }
-
-            }
-
-            return formattedValue.length;
-
-          }
-
-          var syncRaw = function(){ var raw=integerPart(el.value); if(hid) hid.value=raw; };
-
-          var syncFormat = function(){
-
-            var sel = (typeof el.selectionStart === 'number') ? el.selectionStart : null;
-
-            var digitsBefore = null;
-
-            if (sel != null) {
-
-              try { digitsBefore = onlyDigits((el.value || '').slice(0, sel)).length; } catch(e) { digitsBefore = null; }
-
-            }
-
-            var raw=integerPart(el.value);
-
-            var formatted = fmtThousands(raw);
-
-            el.value = formatted;
-
-            if (digitsBefore != null) {
-
-              var caret = setCaretByDigitIndex(formatted, digitsBefore);
-
-              try { el.setSelectionRange(caret, caret); } catch(e) {}
-
-            }
-
-          };
-
-          el.addEventListener('input', function(e){
-
-            if (e && e.isComposing) return;
-
-            syncRaw();
-
-            syncFormat();
-
-          });
-
-          el.addEventListener('blur', function(){ syncRaw(); syncFormat(); });
-
-
-
-          // init
-
-          var initial = el.getAttribute('data-raw') || el.value;
-
-          el.value = fmtThousands(integerPart(initial));
-
-          syncRaw();
-
-        });
-
-      } catch(e) {}
+      window.Montos.enlazarTodo(root);
 
 
 
@@ -2080,27 +1910,11 @@
 
 
 
+  window.Montos.enlazarTodo();
+
   document.querySelectorAll('.js-cob-monto').forEach(function(el){
 
     el.addEventListener('change', function(){
-
-      // asegurar sincronización antes de enviar
-
-      try{
-
-        var hidId = el.getAttribute('data-hidden');
-
-        var hid = hidId ? document.getElementById(hidId) : null;
-
-        if (hid) {
-
-          var raw = integerPart(String(el.value||''));
-
-          hid.value = raw;
-
-        }
-
-      }catch(e){}
 
       var f = resolveFormFromEl(el);
 
@@ -2111,138 +1925,6 @@
   });
 
   document.querySelectorAll('.js-cob-forma').forEach(function(el){
-
-  function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-
-  function integerPart(v){
-
-    if (v == null) return '';
-
-    var s = String(v).trim();
-
-    if (!s) return '';
-
-    s = s.replace(/\s+/g, '');
-
-    // Normalizar: si viene con decimales (250000.00 / 250000,00), quedarse con la parte entera.
-
-    if (s.indexOf(',') !== -1) {
-
-      s = s.split(',')[0];
-
-      s = s.replace(/\./g, '');
-
-      return (onlyDigits(s) || '').replace(/^0+(?!$)/,'');
-
-    }
-
-    var m = s.match(/^(\d+)\.(\d{1,2})$/);
-
-    if (m) {
-
-      return (m[1] || '').replace(/^0+(?!$)/,'');
-
-    }
-
-    var parts = s.split('.');
-
-    if (parts.length > 1) {
-
-      var last = parts[parts.length - 1];
-
-      var allDigits = parts.every(function(p){ return /^\d+$/.test(p); });
-
-      if (allDigits && (parts.length > 2 || last.length === 3)) {
-
-        return (parts.join('') || '').replace(/^0+(?!$)/,'');
-
-      }
-
-    }
-
-    return (onlyDigits(s) || '').replace(/^0+(?!$)/,'');
-
-  }
-
-  function fmtThousands(v){ if(!v) return ''; v=v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
-  document.querySelectorAll('.js-currency').forEach(function(el){
-
-    var hid = document.getElementById(el.getAttribute('data-hidden'));
-
-    function setCaretByDigitIndex(formattedValue, digitIndex){
-
-      if (digitIndex <= 0) return 0;
-
-      var count = 0;
-
-      for (var i = 0; i < formattedValue.length; i++) {
-
-        if (/\d/.test(formattedValue.charAt(i))) {
-
-          count++;
-
-          if (count >= digitIndex) return i + 1;
-
-        }
-
-      }
-
-      return formattedValue.length;
-
-    }
-
-    var syncRaw = function(){ var raw=integerPart(el.value); if(hid) hid.value=raw; };
-
-    var syncFormat = function(){
-
-      var sel = (typeof el.selectionStart === 'number') ? el.selectionStart : null;
-
-      var digitsBefore = null;
-
-      if (sel != null) {
-
-        try { digitsBefore = onlyDigits((el.value || '').slice(0, sel)).length; } catch(e) { digitsBefore = null; }
-
-      }
-
-      var raw=integerPart(el.value);
-
-      var formatted = fmtThousands(raw);
-
-      el.value = formatted;
-
-      if (digitsBefore != null) {
-
-        var caret = setCaretByDigitIndex(formatted, digitsBefore);
-
-        try { el.setSelectionRange(caret, caret); } catch(e) {}
-
-      }
-
-    };
-
-    el.addEventListener('input', function(e){
-
-      if (e && e.isComposing) return;
-
-      syncRaw();
-
-      syncFormat();
-
-    });
-
-    el.addEventListener('blur', function(){ syncRaw(); syncFormat(); });
-
-    // init con data-raw para evitar mostrar .00
-
-    var initial = el.getAttribute('data-raw') || el.value;
-
-    el.value = fmtThousands(integerPart(initial));
-
-    syncRaw();
-
-  });
 
   el.addEventListener('change', function(){
 
@@ -3191,6 +2873,12 @@
 
       return resp.text().then(function(){ return { ok: resp.ok }; }).catch(function(){ return { ok: resp.ok }; });
 
+    }).then(function(data){
+
+      if (data) data.enviado = fd;
+
+      return data;
+
     });
 
   }
@@ -3663,13 +3351,15 @@
 
       var ok = !!(resp && resp.ok);
 
+      if (ok) window.Montos.guardado(form, resp.enviado);
+
       if (btn) btn.disabled = false;
 
       showRowFlash(tr, ok);
 
       if (!ok) {
 
-        if (window.showToast) window.showToast('No se pudo actualizar', 'danger');
+        if (window.showToast) window.showToast((resp && resp.error) || 'No se pudo actualizar', 'danger');
 
         return;
 

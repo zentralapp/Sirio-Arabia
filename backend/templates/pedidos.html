@@ -210,7 +210,7 @@
       </div>
       <div class="col-md-4">
         <label class="form-label">Monto</label>
-        <input type="text" class="form-control" id="pedido_precio" name="precio_final" inputmode="decimal" placeholder="Monto" value="{{ (edit_logistics.precio if edit_logistics and edit_logistics.precio is not none else (edit_order.precio_final if edit_order and edit_order.precio_final is not none else '')) }}">
+        <input type="text" class="form-control js-monto" id="pedido_precio" name="precio_final" inputmode="decimal" placeholder="Monto" value="{{ (edit_logistics.precio if edit_logistics and edit_logistics.precio is not none else (edit_order.precio_final if edit_order and edit_order.precio_final is not none else '')) }}">
       </div>
       <div class="col-md-4">
         <div id="pedido_pago_box" class="border border-secondary rounded-3 p-2">
@@ -619,45 +619,19 @@
       if (formaPagoDetalleInput) formaPagoDetalleInput.value = d || getSelectedFormaPagoDetalle();
     }
 
-    function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-    function fmtThousands(v){ if(!v) return ''; v = v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
-    // Normaliza a entero (string de dígitos) desde variantes:
-    // - "3040" => "3040"
-    // - "3.040" => "3040" (miles)
-    // - "3040.00" => "3040" (decimal)
-    // - "3040,00" => "3040" (decimal)
-    function amountToIntDigits(v){
-      var s = String(v == null ? '' : v).trim().replace(/\s+/g,'');
-      if (!s) return '';
-      // decimal con coma: tomar parte entera y quitar miles
-      if (s.indexOf(',') !== -1) {
-        s = s.split(',')[0];
-        s = s.replace(/\./g,'');
-        return onlyDigits(s);
-      }
-      // decimal con punto (solo un punto y 1-2 decimales)
-      var m = s.match(/^(\d+)\.(\d{1,2})$/);
-      if (m) {
-        return m[1];
-      }
-      // miles con puntos (más de un punto, o último grupo de 3 dígitos)
-      var parts = s.split('.');
-      if (parts.length > 1) {
-        var last = parts[parts.length - 1];
-        var allDigits = parts.every(function(p){ return /^\d+$/.test(p); });
-        if (allDigits && (parts.length > 2 || last.length === 3)) {
-          return parts.join('');
-        }
-      }
-      return onlyDigits(s);
-    }
+    // Al editar: el monto guardado. Si no se toca, no viaja (static/js/montos.js).
+    let precioInicial = precioInput ? Montos.deServidor(precioInput.value) : '';
+    form?.addEventListener('formdata', function(e){
+      const c = Montos.leer(precioInput?.value);
+      if (c === null) return;
+      if (document.querySelector('input[name="order_id"]') && c === precioInicial) e.formData.delete('precio_final');
+      else e.formData.set('precio_final', c);
+    });
 
     function syncPrecioFormat(){
       if (!precioInput) return;
       try {
-        const raw = amountToIntDigits(precioInput.value);
-        precioInput.value = fmtThousands(raw);
+        Montos.poner(precioInput, Montos.visible(Montos.deServidor(precioInput.value)));
       } catch(e) {}
     }
 
@@ -721,7 +695,7 @@
         sucursal: (branchSel && branchSel.value) ? (branchSel.options[branchSel.selectedIndex]?.text || '') : '',
         nota: notaInput?.value || '',
         descripcion: descInput?.value || '',
-        precio_final: precioInput?.value || '',
+        precio_final: Montos.leer(precioInput?.value) || '',
         forma_pago: formaPagoSel?.value || '',
         forma_pago_detalle: formaPagoDetalleInput?.value || '',
         plazo_pago_dias: plazoPagoInput?.value || '',
@@ -1136,14 +1110,6 @@
       // ocultar alerta si todo ok
       if (alertBox) alertBox.classList.add('d-none');
 
-      // Enviar monto como número sin separadores (3040), aunque el usuario vea 3.040
-      try {
-        if (precioInput) {
-          const raw = amountToIntDigits(precioInput.value);
-          precioInput.value = raw;
-        }
-      } catch(err) {}
-
       // eliminar borrador del par al crear pedido
       try{
         const cid = clienteSel?.value || '';
@@ -1387,20 +1353,7 @@
     }
 
     if (precioInput) {
-      // Miles en tiempo real mientras se escribe
-      precioInput.addEventListener('input', function(){
-        try {
-          const start = precioInput.selectionStart || 0;
-          const before = precioInput.value;
-          const raw = amountToIntDigits(before);
-          const formatted = fmtThousands(raw);
-          precioInput.value = formatted;
-          // Cursor al final (simple y robusto)
-          try { precioInput.setSelectionRange(formatted.length, formatted.length); } catch(e) {}
-          precioInput.dataset.touched = '1';
-        } catch(e) {}
-      });
-      precioInput.addEventListener('blur', function(){ syncPrecioFormat(); });
+      precioInput.addEventListener('input', function(){ precioInput.dataset.touched = '1'; });
     }
 
     // Marcar cuando el usuario tocó el plazo de pago
@@ -1572,9 +1525,8 @@
 
         try {
           if (precioInput && editOrder.monto != null && String(editOrder.monto).trim() !== '') {
-            const asNum = Number(editOrder.monto);
-            if (!isNaN(asNum)) precioInput.value = String(Math.trunc(asNum));
-            else precioInput.value = String(editOrder.monto);
+            precioInput.value = String(editOrder.monto);
+            precioInicial = Montos.deServidor(editOrder.monto);
             precioInput.dataset.touched = '1';
             syncPrecioFormat();
           }
