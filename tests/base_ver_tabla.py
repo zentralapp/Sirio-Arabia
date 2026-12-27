@@ -1,79 +1,14 @@
-"""Base descartable y datos inventados para los tests de la tabla del boton "Ver".
+"""Datos inventados para los tests de la tabla del boton "Ver".
 
-`backend.app` crea tablas y usuarios al importarse, asi que estos tests NO usan la
-DATABASE_URL del .env: solo corren si se define SIRIO_TEST_DATABASE_URL, y se
-niegan a escribir si no es 127.0.0.1, con puerto propio (no 5432) y una base que
-empiece con "sirio_test".
-
-    initdb -D $DIR -U test --auth=trust -E UTF8 --locale=C
-    pg_ctl -D $DIR -o "-p 55441 -c listen_addresses=127.0.0.1 -k ''" -w start
-    createdb -h 127.0.0.1 -p 55441 -U test sirio_test_ver
-    SIRIO_TEST_DATABASE_URL=postgresql://test@127.0.0.1:55441/sirio_test_ver pytest
+La base descartable y sus resguardos estan en base_descartable.py.
 """
-import os
-import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from .base_descartable import crear_app, vaciar  # noqa: F401  (crear_app se reexporta)
 
-VAR_URL = "SIRIO_TEST_DATABASE_URL"
-CREDENCIALES = ("GMAIL_USER", "GMAIL_FROM", "GMAIL_APP_PASSWORD", "GMAIL_PASS", "SMTP_HOST",
-                "SMTP_USER", "SMTP_PASSWORD", "SMTP_PASS", "MAIL_USERNAME", "MAIL_PASSWORD")
 CLAVE = "clave-de-prueba"
 XSS = '<img src=x onerror="window.__xss=1">'
-
-
-def validar_url(url) -> None:
-    url = make_url(url)
-    assert url.host == "127.0.0.1", f"host no permitido: {url.host}"
-    assert url.port and url.port != 5432, f"puerto no permitido: {url.port}"
-    assert (url.database or "").startswith("sirio_test"), f"base no permitida: {url.database}"
-
-
-def _vaciar_esquema(destino) -> None:
-    """Deja la base sin tablas antes del primer import de backend.app.
-
-    Con AUTO_MIGRATE apagado y usuarios ya cargados, el arranque se bloquea solo:
-    cuenta los usuarios en una transaccion que queda abierta y despues hace ALTER
-    TABLE app_user por otra conexion.
-    """
-    motor = create_engine(make_url(destino).set(drivername="postgresql+psycopg"))
-    validar_url(motor.url)
-    with motor.begin() as con:
-        con.execute(text("drop schema public cascade"))
-        con.execute(text("create schema public"))
-    motor.dispose()
-
-
-def crear_app():
-    """(app, db) sobre la base descartable; saltea el test si no esta definida."""
-    destino = os.environ.get(VAR_URL)
-    if not destino:
-        pytest.skip(f"{VAR_URL} sin definir")
-    validar_url(destino)
-    if "backend.app" not in sys.modules:
-        _vaciar_esquema(destino)
-    entorno = dict(os.environ)
-    # Definidas aunque vacias, para que load_dotenv() no las complete con el .env.
-    os.environ.update({k: "" for k in CREDENCIALES})
-    os.environ.update(DATABASE_URL=destino, SECRET_KEY="solo-tests", AUTO_MIGRATE="0", FLASK_DEBUG="0")
-    try:
-        from backend.app import app
-        from backend.extensions import db
-    finally:
-        os.environ.clear()
-        os.environ.update(entorno)
-    pedida = make_url(destino)
-    with app.app_context():
-        validar_url(db.engine.url)
-        host, puerto, base = db.session.execute(
-            text("select host(inet_server_addr()), inet_server_port(), current_database()")).one()
-        db.session.remove()
-    assert (host, puerto, base) == ("127.0.0.1", pedida.port, pedida.database)
-    return app, db
 
 
 def sembrar(db) -> SimpleNamespace:
@@ -83,9 +18,7 @@ def sembrar(db) -> SimpleNamespace:
         hoy_negocio,
     )
 
-    validar_url(db.engine.url)
-    tablas = ", ".join(f'"{t.name}"' for t in db.metadata.sorted_tables)
-    db.session.execute(text(f"truncate {tablas} restart identity cascade"))
+    vaciar(db)
     hoy = datetime.combine(hoy_negocio(), datetime.min.time())
     hace = lambda dias: hoy - timedelta(days=dias)  # noqa: E731
 

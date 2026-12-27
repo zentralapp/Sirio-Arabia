@@ -1,4 +1,4 @@
-"""App completa contra un Postgres DESCARTABLE, para los tests de /deudas y /pedidos.
+"""App completa contra un Postgres DESCARTABLE, para los tests que necesitan la base.
 
 `backend.app` hace create_all/ALTER/seed al importarse, así que estos tests NO
 usan la DATABASE_URL del .env: sólo corren si se define SIRIO_TEST_DATABASE_URL,
@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 VAR_URL = "SIRIO_TEST_DATABASE_URL"
-CREDENCIALES = ("GMAIL_USER", "GMAIL_FROM", "GMAIL_APP_PASSWORD", "GMAIL_PASS", "SMTP_HOST",
+CREDENCIALES = ("GMAIL_USER", "GMAIL_FROM", "GMAIL_PASSWORD", "GMAIL_APP_PASSWORD", "GMAIL_PASS", "SMTP_HOST",
                 "SMTP_USER", "SMTP_PASSWORD", "SMTP_PASS", "MAIL_USERNAME", "MAIL_PASSWORD")
 
 
@@ -40,6 +40,10 @@ def crear_app():
     os.environ.update({k: "" for k in CREDENCIALES})
     os.environ.update({"DATABASE_URL": destino, "SECRET_KEY": "solo-tests", "MAIL_FAKE": "1",
                        "AUTO_MIGRATE": "0", "FLASK_DEBUG": "0"})
+    # Sin AUTO_MIGRATE, si la base ya tiene usuarios create_app() se bloquea a sí
+    # misma: la sesión del seed queda abierta y el ALTER siguiente la espera. Con
+    # lock_timeout ese ALTER (redundante después de create_all) falla y sigue.
+    os.environ["PGOPTIONS"] = f"{entorno.get('PGOPTIONS', '')} -c lock_timeout=2s".strip()
     try:
         from backend.app import app
         from backend.extensions import db

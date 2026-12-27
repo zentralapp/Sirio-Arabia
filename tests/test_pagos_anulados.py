@@ -18,12 +18,7 @@ RANGO = "from=2026-12-01&to=2026-12-31"
 
 @pytest.fixture(scope="module")
 def app_y_db():
-    # Sin AUTO_MIGRATE, si la base ya tiene usuarios create_app() se bloquea a sí
-    # misma: la sesión del seed queda abierta y el ALTER siguiente la espera. Con
-    # lock_timeout ese ALTER (redundante después de create_all) falla y sigue.
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("PGOPTIONS", "-c lock_timeout=2s")
-        return crear_app()
+    return crear_app()
 
 
 @pytest.fixture
