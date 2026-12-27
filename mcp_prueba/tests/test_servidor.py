@@ -3,11 +3,12 @@
 import asyncio
 import os
 import secrets
-import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import httpx2
@@ -15,8 +16,11 @@ import pytest
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from conftest import puerto_libre
+
 SERVIDOR = Path(__file__).parents[1] / "servidor.py"
 TOKEN = secrets.token_urlsafe(32)
+CLAVE_FALSA = secrets.token_urlsafe(16)
 INIT = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -34,16 +38,19 @@ def entorno(**extra):
     return {**base, **extra}
 
 
-@pytest.fixture(scope="module")
-def servidor(tmp_path_factory):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        puerto = s.getsockname()[1]
-    log = tmp_path_factory.mktemp("log") / "servidor.log"
+@contextmanager
+def levantar(carpeta, url_base):
+    puerto = puerto_libre()
+    log = carpeta / "servidor.log"
     with log.open("w") as salida:
         proceso = subprocess.Popen(
             [sys.executable, str(SERVIDOR)],
-            env=entorno(MCP_TOKEN=TOKEN, PORT=str(puerto), MCP_ALLOWED_HOSTS="mcp.example.com"),
+            env=entorno(
+                MCP_TOKEN=TOKEN,
+                MCP_DATABASE_URL=url_base,
+                PORT=str(puerto),
+                MCP_ALLOWED_HOSTS="mcp.example.com",
+            ),
             stdout=salida,
             stderr=subprocess.STDOUT,
         )
@@ -60,6 +67,20 @@ def servidor(tmp_path_factory):
     finally:
         proceso.terminate()
         proceso.wait(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def servidor(tmp_path_factory, cluster):
+    with levantar(tmp_path_factory.mktemp("log"), cluster.url_lector) as datos:
+        yield datos
+
+
+@pytest.fixture(scope="module")
+def servidor_sin_base(tmp_path_factory):
+    """La base no contesta: nadie escucha en ese puerto."""
+    url = f"postgresql://mcp_reader:{CLAVE_FALSA}@127.0.0.1:{puerto_libre()}/nada"
+    with levantar(tmp_path_factory.mktemp("log"), url) as datos:
+        yield datos
 
 
 def post(url, headers):
@@ -112,8 +133,19 @@ def test_healthz_sin_token(servidor):
     assert (respuesta.status_code, respuesta.text) == (200, "ok")
 
 
-@pytest.mark.parametrize("extra", [{}, {"MCP_TOKEN": ""}, {"MCP_TOKEN": "x" * 31}])
-def test_no_arranca_sin_token_valido(extra):
+@pytest.mark.parametrize(
+    "extra, motivo",
+    [
+        ({}, "MCP_TOKEN"),
+        ({"MCP_TOKEN": "x" * 31}, "MCP_TOKEN"),
+        ({"MCP_TOKEN": TOKEN}, "MCP_DATABASE_URL falta"),
+        ({"MCP_TOKEN": TOKEN, "DATABASE_URL": "postgresql://a:b@c/d"}, "MCP_DATABASE_URL falta"),
+        ({"MCP_TOKEN": TOKEN, "MCP_DATABASE_URL": f"postgresql://app:{CLAVE_FALSA}@h/d"}, "rol"),
+        ({"MCP_TOKEN": TOKEN, "MCP_DATABASE_URL": f"{CLAVE_FALSA} mal"}, "no es una URL"),
+    ],
+    ids=["sin_token", "token_corto", "sin_base", "no_usa_la_de_la_app", "rol_de_la_app", "invalida"],
+)
+def test_no_arranca_mal_configurado(extra, motivo):
     r = subprocess.run(
         [sys.executable, str(SERVIDOR)],
         env=entorno(**extra),
@@ -122,20 +154,34 @@ def test_no_arranca_sin_token_valido(extra):
         timeout=20,
     )
     assert r.returncode == 1
-    assert "no arranco" in r.stderr
-    assert "x" * 31 not in r.stderr + r.stdout
+    assert "no arranco" in r.stderr and motivo in r.stderr
+    for secreto in ("x" * 31, TOKEN, CLAVE_FALSA):
+        assert secreto not in r.stderr + r.stdout
 
 
-def test_cliente_mcp_lista_y_llama(servidor):
-    url, log = servidor
-
-    async def usar():
+def usar(url):
+    async def _usar():
         async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {TOKEN}"}) as http:
             async with Client(streamable_http_client(f"{url}/mcp", http_client=http)) as cliente:
                 herramientas = (await cliente.list_tools()).tools
                 return herramientas, await cliente.call_tool("reporte_del_dia", {})
 
-    [herramienta], resultado = asyncio.run(usar())
+    return asyncio.run(_usar())
+
+
+def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
+    from backend.models import Client as Cliente
+    from backend.models import Collection, Company, Order
+
+    sesion.add_all([Cliente(id=1, apellido="Razón Secreta", nombre=""), Company(id=1, nombre="Emp")])
+    sesion.flush()
+    sesion.add(Order(id=1, client_id=1, company_id=1, precio_final=Decimal("1234567.80")))
+    sesion.flush()
+    sesion.add(Collection(order_id=1, fecha_pago_estimada=datetime.now() - timedelta(days=10)))
+    sesion.commit()
+
+    url, log = servidor
+    [herramienta], resultado = usar(url)
     assert herramienta.name == "reporte_del_dia"
     assert herramienta.annotations.read_only_hint is True
     assert not herramienta.input_schema.get("properties")
@@ -143,10 +189,42 @@ def test_cliente_mcp_lista_y_llama(servidor):
 
     assert not resultado.is_error
     datos = resultado.structured_content
-    assert datos["vencidas"]["total_ars"] == "1635000.49"
-    assert "DATOS DE PRUEBA" in datos["aviso"]
+    # Mismas claves que la versión de prueba: el conector del cliente no cambia.
+    assert list(datos) == ["aviso", "generated_at", "fecha", "moneda", "vencidas", "vencen_hoy",
+                           "clientes_sin_comprar"]  # fmt: skip
+    assert list(datos["vencidas"]) == ["deudas", "cantidad", "cantidad_sin_monto", "total_ars",
+                                       "total_texto"]  # fmt: skip
+    assert list(datos["vencidas"]["deudas"][0]) == ["cliente", "empresa", "vencimiento",
+        "dias_vencida", "monto_cargado", "monto_ars", "monto_texto"]  # fmt: skip
+    assert datos["vencidas"]["total_texto"] == "ARS 1.234.567,80"
+    assert "PRUEBA" not in str(resultado).upper()
     assert datetime.fromisoformat(datos["generated_at"]).utcoffset() == timedelta(hours=-3)
 
     texto = log.read_text()
     assert f"{datos['generated_at']} tool=reporte_del_dia" in texto
-    assert TOKEN not in texto
+    for privado in (TOKEN, cluster.clave_lector, "Razón Secreta", "1234567", "1.234.567"):
+        assert privado not in texto
+
+
+def test_llamada_suelta_sin_initialize(servidor):
+    """La forma que usa el README para verificar el despliegue con curl."""
+    respuesta = httpx2.post(
+        f"{servidor[0]}/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+              "params": {"name": "reporte_del_dia", "arguments": {}}},
+        headers={"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {TOKEN}"},
+    )  # fmt: skip
+    assert "cantidad" in respuesta.json()["result"]["structuredContent"]["vencidas"]
+
+
+def test_sin_base_da_error_y_no_inventa(servidor_sin_base):
+    url, log = servidor_sin_base
+    _, resultado = usar(url)
+    assert resultado.is_error
+    assert resultado.structured_content is None
+    [contenido] = resultado.content
+    assert "No se pudo leer la base de datos" in contenido.text
+    texto = log.read_text()
+    assert "error=OperationalError" in texto
+    for privado in (TOKEN, CLAVE_FALSA, "mcp_reader", "Traceback"):
+        assert privado not in texto + contenido.text

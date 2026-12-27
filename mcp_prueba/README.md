@@ -1,42 +1,122 @@
-# Servidor MCP de prueba
+# Servidor MCP del reporte del día
 
-Prueba descartable para responder una pregunta: ¿Claude Duet puede usar un conector propio
-desde el chat y, sobre todo, desde una **tarea programada**?
+Conector de solo lectura para Claude Duet, con una sola herramienta, `reporte_del_dia`: deudas
+vencidas, deudas que vencen hoy y clientes que hace tiempo no compran.
 
-- Una sola herramienta de solo lectura, `reporte_del_dia`: deudas vencidas, deudas que vencen
-  hoy y clientes que hace tiempo no compran.
-- **Todos los datos son inventados.** No usa el backend, ni una base de datos, ni archivos `.env`.
-- **Despliegue: pendiente de decisión.** Por ahora corre solo en local.
+- **Muestra datos reales** de la base de la app, de todos los vendedores: quien tenga el token ve
+  todo. Si la base no responde, devuelve un error; nunca datos inventados.
+- Entra con el rol `mcp_reader`, que solo puede leer las dos vistas del esquema `mcp`.
+- No depende del resto del repo: se despliega subiendo esta carpeta sola.
+- El log guarda la hora de cada llamada y, si falla, el tipo de error. Nunca nombres ni montos.
 
-## Correrlo en local
+## Reglas
 
-Python 3.10 a 3.12. Desde esta carpeta, con un entorno virtual creado fuera del repo:
+| Sección | Qué entra |
+| --- | --- |
+| `vencidas` | Pedidos sin cobrar con vencimiento anterior a hoy (hora argentina). |
+| `vencen_hoy` | Los que vencen hoy. El PDF de la app, de viernes a domingo, suma hasta el domingo. |
+| `clientes_sin_comprar` | Clientes que pasaron su ritmo habitual, cualquier día de la semana. Se calcula por cliente, juntando sus empresas; el PDF lo hace por cliente y empresa, solo los lunes. |
 
-```bash
-pip install -r requirements.txt
-export MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-python servidor.py
-curl http://127.0.0.1:8000/healthz   # ok (desde otra terminal)
-```
+El monto es el saldo: monto base menos pagos y notas de crédito, sin borradores ni anulados. Las
+deudas sin monto se listan pero no suman. Lo que queda afuera (sin vencimiento, ya pagado sin
+marcar como cobrado, más de 3 ritmos sin comprar) se cuenta en `aviso`.
+
+Las reglas están copiadas de `backend/models.py`, `backend/services/saldos.py` y
+`reporte_diario/regularidad.py`. Si cambian allá, hay que cambiarlas acá; `tests/test_base.py`
+compara los dos resultados.
+
+## Variables
 
 | Variable | Uso |
 | --- | --- |
-| `MCP_TOKEN` | Obligatoria, 32 caracteres o más. Sin ella el servidor no arranca. No la subas al repo. |
+| `MCP_TOKEN` | Obligatoria, 32 caracteres o más. |
+| `MCP_DATABASE_URL` | Obligatoria, con el usuario `mcp_reader`. Con otro usuario no arranca, y no usa `DATABASE_URL`. |
 | `PORT` / `HOST` | Por defecto `8000` y `127.0.0.1`. Al desplegar, `HOST=0.0.0.0`. |
 | `MCP_ALLOWED_HOSTS` | Dominios públicos permitidos, separados por coma y sin `https://`. Si falta, responde 421. |
 | `MCP_ALLOWED_ORIGINS` | Orígenes permitidos, con `https://`. Solo hace falta si el log dice `Invalid Origin header`. |
 
-## Correr los tests
+## Tests
+
+Python 3.10 a 3.12 y PostgreSQL instalado (`initdb`, `pg_ctl` y `psql` en el PATH, o su carpeta en
+`MCP_TEST_PG_BIN`). Crean su propia base en `127.0.0.1` y la borran al terminar; no usan
+`DATABASE_URL` ni el `.env`. Comparan contra la app de la rama `MCP_APP_REF` (por defecto
+`feat/reporte-regularidad`); si esa rama no está, los tests con base se saltean.
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest
+python -m pytest -rs
 ```
+
+## Puesta en producción
+
+En bash, desde la raíz del repo. `URL_ADMIN` es la URL de la base con el rol dueño de las tablas;
+cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
+
+1. **Rol y vistas.** Se puede repetir. Si detecta permisos de más, aborta sin dejar nada.
+
+   ```bash
+   psql "$URL_ADMIN" -X -v ON_ERROR_STOP=1 -f mcp_prueba/sql/01_mcp_reader.sql
+   ```
+
+2. **Contraseña del rol.** Solo letras y números (`openssl rand -hex 24`), guardada en un gestor de
+   contraseñas. `\password` la cifra antes de mandarla.
+
+   ```bash
+   psql "$URL_ADMIN" -X -c '\password mcp_reader'
+   ```
+
+3. **Variables**, sin desplegar todavía. La URL es
+   `postgresql://mcp_reader:CONTRASEÑA@HOST_INTERNO:PUERTO/BASE`, con el host privado de Railway. El
+   token nuevo sale de `openssl rand -hex 32`.
+
+   ```bash
+   read -rs V && printf %s "$V" | railway variable set MCP_DATABASE_URL --stdin --skip-deploys -s mcp_duet
+   read -rs V && printf %s "$V" | railway variable set MCP_TOKEN --stdin --skip-deploys -s mcp_duet
+   unset V
+   ```
+
+4. **Desplegar.**
+
+   ```bash
+   railway up ./mcp_prueba --path-as-root -s mcp_duet
+   ```
+
+5. **Verificar** sin mostrar clientes ni montos: solo fecha, aviso y cantidades.
+
+   ```bash
+   read -rs MCP_TOKEN
+   curl -sS "https://DOMINIO/mcp" \
+     -H @<(printf 'Authorization: Bearer %s' "$MCP_TOKEN") \
+     -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reporte_del_dia","arguments":{}}}' |
+     jq '.result | {isError} + (.structuredContent // {} | {generated_at, aviso,
+       vencidas: .vencidas.cantidad, sin_monto: .vencidas.cantidad_sin_monto,
+       vencen_hoy: .vencen_hoy.cantidad, sin_comprar: (.clientes_sin_comprar | length)})'
+   ```
+
+6. **Actualizar el token** en el conector de Duet. La URL y el nombre de la herramienta no cambian.
+
+**Volver atrás.** `psql "$URL_ADMIN" -X -v ON_ERROR_STOP=1 -f mcp_prueba/sql/99_rollback.sql` corta
+el acceso en el momento, sin desplegar: la herramienta pasa a responder con error. No toca las
+tablas de la app. No conviene volver a la versión anterior del servidor: devuelve datos inventados.
+
+## Migraciones de la app
+
+PostgreSQL no deja cambiar el tipo ni borrar una columna que usa una vista, y la app no arranca si
+falla una migración. Agregar columnas no molesta, y ninguna migración actual choca. Antes de una que
+cambie el tipo o borre columnas de `order`, `client`, `company`, `collection`, `logistics_status` o
+`collection_payment`: correr `99_rollback.sql`, migrar, correr `01_mcp_reader.sql` y volver a poner
+la contraseña.
+
+## Límite conocido
+
+Con la contraseña de `mcp_reader`, por fuera de este servidor, se puede apagar el modo solo lectura
+de la sesión y crear tablas temporales u objetos grandes: PostgreSQL se lo permite a cualquier rol.
+Las tablas de la app siguen sin poder leerse ni modificarse.
 
 ## Agregarlo en Claude
 
-Claude se conecta desde la nube de Anthropic: necesita una URL pública con HTTPS en el puerto
-443, así que **este paso requiere el despliegue pendiente**.
+Claude se conecta desde la nube de Anthropic: necesita una URL pública con HTTPS en el puerto 443.
 
 1. En Claude, ir a los conectores, "+ Add" y "Add custom connector".
 2. Pegar la URL completa, por ejemplo `https://mcp.example.com/mcp`.
