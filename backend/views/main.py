@@ -49,10 +49,9 @@ from ..models import (
     condiciones_estado_cobranza,
     estado_cobranza_de,
     hoy_negocio,
-    vencimiento_efectivo_expr,
 )
 
-from sqlalchemy import func, text, or_, and_, case
+from sqlalchemy import func, text, or_, and_, case, cast, select, String
 
 from sqlalchemy.exc import OperationalError
 
@@ -12198,6 +12197,95 @@ def cobranzas_mark_entregado(order_id: int):
 
 
 
+# Formas de pago que ofrece el <select> de /deudas, en orden alfabético de la
+# etiqueta VISIBLE. Cualquier otro valor guardado se ve como "-" (sin dato).
+FORMAS_PAGO_DEUDAS = (
+    "CHEQUE",  # Cheque (genérico)
+    "CHEQUE_PROPIO",  # Cheque propio
+    "CHEQUE_TERCEROS",  # Cheque terceros
+    "E-CHEQ",  # E-CHEQ
+    "EFECTIVO",  # Efectivo
+    "NO_SE_SABE",  # No se sabe
+    "TRANSFERENCIA",  # Transferencia
+    "VARIAS",  # Varias
+)
+
+
+def _expresiones_orden_deudas(cond_cob, partial_exists, hoy: date) -> dict:
+    """Clave de `sort` -> expresión SQL por la que se ordena /deudas.
+
+    Es también la WHITELIST: una clave que no está acá se ignora. Lo que llega
+    por la URL sólo se usa para buscar en este dict, nunca se interpola en SQL.
+
+    Cada expresión ordena por el valor que MUESTRA cobranzas.html y da NULL
+    cuando la celda se ve vacía o "-" (los NULL van siempre al final). Si
+    cambia lo que muestra una columna, cambiarlo también acá.
+
+    PRECONDICIÓN: la query tiene Collection, Order y LogisticsStatus en el FROM.
+    Client y Company se resuelven con subqueries correlacionados, así no chocan
+    con los join que agregan client_q / company_q.
+    """
+
+    def _de_cliente(col):
+        return select(col).where(Client.id == Order.client_id).correlate(Order).scalar_subquery()
+
+    def _de_empresa(col):
+        return select(col).where(Company.id == Order.company_id).correlate(Order).scalar_subquery()
+
+    def _texto(col):
+        return func.nullif(unaccent_lower(func.trim(col)), "")
+
+    # Misma cadena de respaldo que el <select>: cobranza -> pedido -> cliente -> empresa.
+    forma_pago = func.upper(
+        func.coalesce(
+            func.nullif(Collection.forma_pago_detalle, ""),
+            cast(Collection.forma_pago, String),
+            func.nullif(Order.forma_pago_detalle, ""),
+            cast(Order.forma_pago, String),
+            func.nullif(_de_cliente(Client.forma_pago_habitual), ""),
+            func.nullif(_de_empresa(Company.forma_pago_default), ""),
+        )
+    )
+
+    # "Días" muestra tres cosas distintas según el estado. Se llevan a una sola
+    # escala con signo, donde negativo = tarde y positivo = falta / antes:
+    #   en camino  -> entrega - hoy        ("Faltan N", "Llega hoy")
+    #   cobrado    -> vencimiento - cobro  ("Atraso N", "Antes N", "En término")
+    #   el resto   -> vencimiento - hoy    ("Atraso N", "Faltan N", "Vence hoy")
+    # Ascendente = primero lo más atrasado.
+    dias = case(
+        (cond_cob.en_camino, func.date(cond_cob.entrega) - hoy),
+        (cond_cob.cobrado, cond_cob.vencimiento - func.date(Collection.fecha_cobro_efectiva)),
+        else_=cond_cob.vencimiento - hoy,
+    )
+
+    # Orden de Status: atrasado, parcial, a cobrar, en camino, cobrado. Respeta
+    # el agrupado por defecto (arriba ATRASADO y PARCIAL, abajo COBRADO).
+    # PARCIAL es ortogonal: si además está atrasado cuenta como atrasado, y si
+    # ya se cobró el badge PARCIAL no se muestra, así que cuenta como cobrado.
+    status = case(
+        (cond_cob.cobrado, 4),
+        (cond_cob.atrasado, 0),
+        (partial_exists, 1),
+        (cond_cob.a_cobrar, 2),
+        else_=3,
+    )
+
+    return {
+        "cliente": _texto(_de_cliente(Client.apellido)),
+        "empresa": _texto(_de_empresa(Company.nombre)),
+        "fecha_compra": func.date(func.coalesce(LogisticsStatus.fecha_compra, Order.created_at)),
+        "entrega_efectiva": func.date(cond_cob.entrega),
+        # Un monto 0 se muestra vacío.
+        "monto": func.nullif(Collection.monto, 0),
+        "forma_pago": case({fp: i for i, fp in enumerate(FORMAS_PAGO_DEUDAS)}, value=forma_pago),
+        "vencimiento": cond_cob.vencimiento,
+        "dias": dias,
+        "cobro_efectivo": func.date(Collection.fecha_cobro_efectiva),
+        "status": status,
+    }
+
+
 @bp.get("/deudas")
 
 def deudas_pendientes():
@@ -12546,10 +12634,6 @@ def deudas_pendientes():
 
     sort = (request.args.get("sort") or "").strip().lower()
 
-    if sort not in ("entrega_efectiva", "vencimiento"):
-
-        sort = ""
-
     direction = (request.args.get("direction") or "asc").strip().lower()
 
     if direction not in ("asc", "desc"):
@@ -12568,11 +12652,31 @@ def deudas_pendientes():
 
         now_date_local = date.today()
 
-    if estados:
+    partial_pay_exists = (
 
-        from sqlalchemy import or_, exists
+        db.session.query(CollectionPayment.id)
 
-        conds = []
+        .filter(CollectionPayment.order_id == Order.id)
+
+        .filter(CollectionPayment.kind != "DRAFT")
+
+        .exists()
+
+    )
+
+    try:
+
+        partial_pay_exists = _safe_filter_not_voided(
+
+            db.session.query(CollectionPayment.id)
+
+            .filter(CollectionPayment.order_id == Order.id)
+
+            .filter(CollectionPayment.kind != "DRAFT")
+
+        ).exists()
+
+    except Exception:
 
         partial_pay_exists = (
 
@@ -12586,52 +12690,36 @@ def deudas_pendientes():
 
         )
 
-        try:
+    partial_draft_exists = (
 
-            partial_pay_exists = _safe_filter_not_voided(
+        db.session.query(CollectionDraft.id)
 
-                db.session.query(CollectionPayment.id)
+        .filter(CollectionDraft.order_id == Order.id)
 
-                .filter(CollectionPayment.order_id == Order.id)
+        .exists()
 
-                .filter(CollectionPayment.kind != "DRAFT")
+    )
 
-            ).exists()
-
-        except Exception:
-
-            partial_pay_exists = (
-
-                db.session.query(CollectionPayment.id)
-
-                .filter(CollectionPayment.order_id == Order.id)
-
-                .filter(CollectionPayment.kind != "DRAFT")
-
-                .exists()
-
-            )
-
-        partial_draft_exists = (
-
-            db.session.query(CollectionDraft.id)
-
-            .filter(CollectionDraft.order_id == Order.id)
-
-            .exists()
-
-        )
-
-        partial_exists = or_(partial_pay_exists, partial_draft_exists)
+    partial_exists = or_(partial_pay_exists, partial_draft_exists)
 
 
 
-        # Estados de cobranza según la FUENTE ÚNICA DE VERDAD (backend/models.py).
-        # El vencimiento efectivo ya viene derivado (fecha_pago_estimada, o
-        # entrega efectiva + plazo de pago), así que el filtro coincide con el
-        # badge que pinta el template. Antes no coincidía: había filas con
-        # badge ATRASADO que este filtro nunca devolvía.
-        cond_cob = condiciones_estado_cobranza(now_date_local)
+    # Estados de cobranza según la FUENTE ÚNICA DE VERDAD (backend/models.py).
+    # El vencimiento efectivo ya viene derivado (fecha_pago_estimada, o
+    # entrega efectiva + plazo de pago), así que el filtro coincide con el
+    # badge que pinta el template. Antes no coincidía: había filas con
+    # badge ATRASADO que este filtro nunca devolvía.
+    cond_cob = condiciones_estado_cobranza(now_date_local)
+
+    orden_exprs = _expresiones_orden_deudas(cond_cob, partial_exists, now_date_local)
+
+    if sort not in orden_exprs:
+
+        sort = ""
+
+    if estados:
+
+        conds = []
 
         # Filtros excluyentes (no mezclar)
 
@@ -12768,27 +12856,7 @@ def deudas_pendientes():
 
 
 
-    sort_col = None
-
-    sort_entrega_expr = func.coalesce(
-        LogisticsStatus.fecha_entrega_efectiva,
-        Collection.fecha_entrega_efectiva,
-        LogisticsStatus.fecha_entrega_estimada,
-    )
-
-    if sort == "entrega_efectiva":
-
-        sort_col = sort_entrega_expr
-
-    elif sort == "vencimiento":
-
-        # Ordenar por el vencimiento EFECTIVO de la FUENTE ÚNICA DE VERDAD.
-        # Antes había dos ordenamientos distintos y ninguno era el de los
-        # filtros: en SQL se usaba coalesce(fecha_pago_estimada, entrega) SIN
-        # sumar el plazo de pago, y para el caso asc se reordenaba en Python
-        # con una tercera copia de la derivación. Ahora SQL alcanza para las
-        # dos direcciones, así que se borró el camino en Python.
-        sort_col = vencimiento_efectivo_expr()
+    sort_col = orden_exprs.get(sort)
 
     if sort_col is not None:
 
@@ -12963,37 +13031,18 @@ def deudas_pendientes():
 
             pass
 
-    try:
+    def _sort_url(sort_key: str) -> str:
 
-        sort_params_base = request.args.to_dict(flat=False)
+        # Conserva los filtros, alterna asc/desc y vuelve a la página 1.
+        params = request.args.to_dict(flat=False)
 
-        def _sort_url(sort_key: str) -> str:
+        params["sort"] = [sort_key]
 
-            params = dict(sort_params_base)
+        params["direction"] = ["desc" if (sort == sort_key and direction == "asc") else "asc"]
 
-            next_direction = "asc"
+        params["page"] = ["1"]
 
-            if sort == sort_key:
-
-                next_direction = "desc" if direction == "asc" else "asc"
-
-            params["sort"] = [sort_key]
-
-            params["direction"] = [next_direction]
-
-            params["page"] = ["1"]
-
-            return url_for("main.deudas_pendientes") + "?" + urlencode(params, doseq=True)
-
-        sort_entrega_url = _sort_url("entrega_efectiva")
-
-        sort_vencimiento_url = _sort_url("vencimiento")
-
-    except Exception:
-
-        sort_entrega_url = url_for("main.deudas_pendientes") + "?sort=entrega_efectiva&direction=asc&page=1"
-
-        sort_vencimiento_url = url_for("main.deudas_pendientes") + "?sort=vencimiento&direction=asc&page=1"
+        return url_for("main.deudas_pendientes") + "?" + urlencode(params, doseq=True)
 
 
 
@@ -13025,9 +13074,7 @@ def deudas_pendientes():
 
         current_direction=direction,
 
-        sort_entrega_url=sort_entrega_url,
-
-        sort_vencimiento_url=sort_vencimiento_url,
+        sort_url=_sort_url,
 
         total_count=total_count,
 

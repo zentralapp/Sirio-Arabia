@@ -307,7 +307,7 @@
 
     .table-cobranzas td.col-entrega { padding-left: .25rem; }
 
-    .cob-sort-link { display:inline-flex; align-items:center; gap:.25rem; color:inherit; text-decoration:none; }
+    .cob-sort-link { display:flex; width:100%; min-height:32px; align-items:center; gap:.25rem; color:inherit; text-decoration:none; }
 
     .cob-sort-link:hover { color:inherit; text-decoration:none; }
 
@@ -837,51 +837,37 @@
 
           <tr>
 
-            <th class="col-client col-nombre js-sort-text" data-sort-type="text" style="cursor:pointer;">Cliente</th>
-
-            <th class="col-company col-nombre js-sort-text" data-sort-type="text" style="cursor:pointer;">Empresa</th>
-
-            <th class="d-none d-md-table-cell js-sort-date col-orderdate" data-sort-type="date" style="cursor:pointer;">Fecha compra</th>
-
-            {% set _entrega_active = (current_sort == 'entrega_efectiva') %}
-
-            {% set _venc_active = (current_sort == 'vencimiento') %}
-
-            <th class="d-none d-md-table-cell col-date col-entrega">
-              <a class="cob-sort-link {{ 'active' if _entrega_active else '' }}" href="{{ sort_entrega_url }}" aria-label="Ordenar por entrega efectiva">
-                <span>Entrega efectiva</span>
-                <span class="cob-sort-arrow" aria-hidden="true">
-                  {% if _entrega_active %}
-                    {{ '↑' if current_direction == 'asc' else '↓' }}
-                  {% else %}
-                    ↕
-                  {% endif %}
-                </span>
+            {# Todas las columnas ordenan en el SERVIDOR (la tabla está paginada).
+               Las claves son las de _expresiones_orden_deudas() en main.py. #}
+            {% macro th_orden(clave, titulo, clases='') %}
+            {% set activa = (current_sort == clave) %}
+            <th class="{{ clases }}" aria-sort="{{ ('ascending' if current_direction == 'asc' else 'descending') if activa else 'none' }}">
+              <a class="cob-sort-link {{ 'active' if activa else '' }}" href="{{ sort_url(clave) }}" data-sort-key="{{ clave }}" aria-label="Ordenar por {{ titulo|lower }}">
+                <span>{{ titulo }}</span>
+                <span class="cob-sort-arrow" aria-hidden="true">{{ ('↑' if current_direction == 'asc' else '↓') if activa else '↕' }}</span>
               </a>
             </th>
+            {% endmacro %}
 
-            <th class="col-money">Monto</th>
+            {{ th_orden('cliente', 'Cliente', 'col-client col-nombre') }}
 
-            <th class="col-forma">Forma de pago</th>
+            {{ th_orden('empresa', 'Empresa', 'col-company col-nombre') }}
 
-            <th class="col-date col-venc">
-              <a class="cob-sort-link {{ 'active' if _venc_active else '' }}" href="{{ sort_vencimiento_url }}" aria-label="Ordenar por vencimiento">
-                <span>Vencimiento</span>
-                <span class="cob-sort-arrow" aria-hidden="true">
-                  {% if _venc_active %}
-                    {{ '↑' if current_direction == 'asc' else '↓' }}
-                  {% else %}
-                    ↕
-                  {% endif %}
-                </span>
-              </a>
-            </th>
+            {{ th_orden('fecha_compra', 'Fecha compra', 'd-none d-md-table-cell col-orderdate') }}
 
-            <th>Días</th>
+            {{ th_orden('entrega_efectiva', 'Entrega efectiva', 'd-none d-md-table-cell col-date col-entrega') }}
 
-            <th class="d-none d-md-table-cell js-sort-date col-date" data-sort-type="date" style="cursor:pointer;">Cobro efectivo</th>
+            {{ th_orden('monto', 'Monto', 'col-money') }}
 
-            <th class="col-status">Status</th>
+            {{ th_orden('forma_pago', 'Forma de pago', 'col-forma') }}
+
+            {{ th_orden('vencimiento', 'Vencimiento', 'col-date col-venc') }}
+
+            {{ th_orden('dias', 'Días') }}
+
+            {{ th_orden('cobro_efectivo', 'Cobro efectivo', 'd-none d-md-table-cell col-date') }}
+
+            {{ th_orden('status', 'Status', 'col-status') }}
 
             <th class="text-end w-actions">Acciones</th>
 
@@ -1471,169 +1457,6 @@
 
 (function(){
 
-  var table = document.querySelector('table.table-cobranzas');
-
-  if (!table) return;
-
-  var thead = table.querySelector('thead');
-
-  var tbody = table.querySelector('tbody');
-
-  if (!thead || !tbody) return;
-
-
-
-  function textValue(cell){
-
-    if (!cell) return '';
-
-    var inp = cell.querySelector && cell.querySelector('input');
-
-    if (inp) return (inp.value || '').trim().toLowerCase();
-
-    return (cell.textContent || '').trim().toLowerCase();
-
-  }
-
-
-
-  // Parseo unificado: SirioFechas (static/js/fechas.js). Antes esto repetia
-
-  // los regex de ISO y DD/MM/AAAA a mano y caia en Date.parse, que interpreta
-
-  // una fecha ISO sin hora como UTC y corre el orden un dia.
-
-  function parseDateValue(cell){
-
-    if (!cell) return null;
-
-    var inp = cell.querySelector && cell.querySelector('input');
-
-    var v = '';
-
-    if (inp) v = (inp.value || '').trim();
-
-    else v = (cell.textContent || '').trim();
-
-    return window.SirioFechas.time(v);
-
-  }
-
-
-
-  function sortByDateColumn(colIndex, direction){
-
-    // una fila portadora de calendario es un <tr> con un solo <td colspan>:
-    // `children[colIndex]` daria undefined. Se cierra el calendario primero.
-    try { if (typeof window.cobCloseRowCalendars === 'function') window.cobCloseRowCalendars(); } catch(e) {}
-
-    var rows = Array.from(tbody.querySelectorAll('tr'));
-
-    rows.sort(function(a, b){
-
-      var ta = parseDateValue(a.children[colIndex]);
-
-      var tb = parseDateValue(b.children[colIndex]);
-
-      if (ta == null && tb == null) return 0;
-
-      if (ta == null) return 1;
-
-      if (tb == null) return -1;
-
-      return direction === 'desc' ? (tb - ta) : (ta - tb);
-
-    });
-
-    rows.forEach(function(r){ tbody.appendChild(r); });
-
-  }
-
-
-
-  function sortByTextColumn(colIndex, direction){
-
-    // idem sortByDateColumn
-    try { if (typeof window.cobCloseRowCalendars === 'function') window.cobCloseRowCalendars(); } catch(e) {}
-
-    var rows = Array.from(tbody.querySelectorAll('tr'));
-
-    rows.sort(function(a, b){
-
-      var sa = textValue(a.children[colIndex]);
-
-      var sb = textValue(b.children[colIndex]);
-
-      if (!sa && !sb) return 0;
-
-      if (!sa) return 1;
-
-      if (!sb) return -1;
-
-      var cmp = sa.localeCompare(sb);
-
-      return direction === 'desc' ? -cmp : cmp;
-
-    });
-
-    rows.forEach(function(r){ tbody.appendChild(r); });
-
-  }
-
-
-
-  var current = { idx: null, dir: 'desc' };
-
-  Array.from(thead.querySelectorAll('th.js-sort-date')).forEach(function(th){
-
-    th.addEventListener('click', function(){
-
-      var idx = Array.prototype.indexOf.call(th.parentNode.children, th);
-
-      var dir = 'desc';
-
-      if (current.idx === idx) dir = (current.dir === 'desc') ? 'asc' : 'desc';
-
-      current.idx = idx;
-
-      current.dir = dir;
-
-      sortByDateColumn(idx, dir);
-
-    });
-
-  });
-
-
-
-  Array.from(thead.querySelectorAll('th.js-sort-text')).forEach(function(th){
-
-    th.addEventListener('click', function(){
-
-      var idx = Array.prototype.indexOf.call(th.parentNode.children, th);
-
-      var dir = 'asc';
-
-      if (current.idx === idx) dir = (current.dir === 'asc') ? 'desc' : 'asc';
-
-      current.idx = idx;
-
-      current.dir = dir;
-
-      sortByTextColumn(idx, dir);
-
-    });
-
-  });
-
-})();
-
-</script>
-
-<script>
-
-(function(){
-
   function moveModalToBody(modalEl){
 
     try {
@@ -1815,6 +1638,27 @@
 
   var ajaxSeq = 0;
 
+  // Columna recién ordenada: el reemplazo AJAX destruye el link que tenía el
+  // foco, y sin esto el teclado volvería al principio de la página.
+  var ordenConFoco = '';
+
+  function restaurarFocoOrden(){
+
+    var clave = ordenConFoco;
+
+    ordenConFoco = '';
+
+    if (!clave) return;
+
+    // Si mientras tanto el foco pasó a otro control, no robarlo.
+    if (document.activeElement && document.activeElement !== document.body) return;
+
+    var link = results.querySelector('a.cob-sort-link[data-sort-key="' + clave + '"]');
+
+    if (link) link.focus({ preventScroll: true });
+
+  }
+
   function fetchAndReplace(){
 
     var my = ++ajaxSeq;
@@ -1835,13 +1679,25 @@
 
         if (!next) return;
 
+        // Conservar el scroll horizontal: si no, al ordenar por una columna de la
+        // derecha (Días, Status) la tabla saltaría al principio.
+        var scrollX = (results.querySelector('.table-responsive') || {}).scrollLeft || 0;
+
         results.innerHTML = next.innerHTML;
+
+        if (scrollX) results.querySelector('.table-responsive').scrollLeft = scrollX;
 
         try { window.history.replaceState({}, '', url); } catch(e) {}
 
         persistDeudasFiltersFromLocation(url);
 
         try { if (typeof window.cobMountAll === 'function') window.cobMountAll(results); } catch(e) {}
+
+        // Después de montar los inputs, que cambian los anchos de columna; y antes
+        // de restaurar el foco, que puede estar en el clon que se descarta.
+        try { if (window.rearmarEncabezadosFlotantes) window.rearmarEncabezadosFlotantes(); } catch(e) {}
+
+        restaurarFocoOrden();
 
       })
 
@@ -1889,7 +1745,8 @@
 
   document.addEventListener('click', function(e){
 
-    var link = e.target && e.target.closest ? e.target.closest('#cobResults a.cob-sort-link') : null;
+    // También los links del encabezado flotante, que es un clon fuera de #cobResults
+    var link = e.target && e.target.closest ? e.target.closest('#cobResults a.cob-sort-link, .sticky-thead-wrap a.cob-sort-link') : null;
 
     if (!link) return;
 
@@ -1920,6 +1777,8 @@
       try { if (pageH) pageH.value = '1'; } catch(__) {}
 
     }
+
+    ordenConFoco = link.getAttribute('data-sort-key') || '';
 
     fetchAndReplace();
 
@@ -2623,6 +2482,16 @@
 
       if (emp) emp.value = '';
 
+      // Volver también al orden por defecto: el orden queda guardado en
+      // localStorage y si no, no habría forma de salir de él desde la pantalla.
+      var sortH = document.getElementById('cobSort');
+
+      var directionH = document.getElementById('cobDirection');
+
+      if (sortH) sortH.value = '';
+
+      if (directionH) directionH.value = '';
+
       try { if (pageH) pageH.value = '1'; } catch(e) {}
 
       submitOrAjax();
@@ -2798,22 +2667,6 @@
       if (host) host._cobHolder = null;
     } catch(e) {}
   }
-
-  /* Cierra todos los calendarios de fila y barre filas portadoras huerfanas.
-     Lo llaman los dos ordenadores de columna (:1474 y :1500), que hacen
-     `tbody.querySelectorAll('tr')` + `children[colIndex]` y se confundirian con
-     una fila de colspan. En la practica flatpickr ya cerro por su `touchstart`
-     antes de que llegue el click del <th>, pero esto lo deja garantizado. */
-  window.cobCloseRowCalendars = function(){
-    try {
-      document.querySelectorAll('input[data-datepicker]').forEach(function(el){
-        try { if (el._flatpickr && el._flatpickr.isOpen) el._flatpickr.close(); } catch(e) {}
-      });
-      document.querySelectorAll('tr.cob-cal-row').forEach(function(r){
-        if (!r.querySelector('.flatpickr-calendar.open') && r.parentNode) r.parentNode.removeChild(r);
-      });
-    } catch(e) {}
-  };
 
   function mountFlatpickr(){
 
