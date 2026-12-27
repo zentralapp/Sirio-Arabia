@@ -1038,6 +1038,13 @@
           cloneTable.style.willChange = 'transform';
           cloneTable.style.tableLayout = 'fixed';
           cloneTable.appendChild(thead.cloneNode(true));
+          // El clon es sólo visual y para el mouse: el teclado y los lectores de
+          // pantalla usan el thead real. Sin esto duplica paradas de Tab e ids.
+          wrap.setAttribute('aria-hidden', 'true');
+          cloneTable.querySelectorAll('[id]').forEach(function(el){ el.removeAttribute('id'); });
+          cloneTable.querySelectorAll('a, button, input, select, textarea, [tabindex]').forEach(function(el){
+            el.setAttribute('tabindex', '-1');
+          });
           wrap.appendChild(cloneTable);
           document.body.appendChild(wrap);
 
@@ -1107,9 +1114,25 @@
           window.addEventListener('resize', update);
           var resp = table.closest('.table-responsive');
           if (resp) resp.addEventListener('scroll', update, { passive: true });
+          update.descartarSiHuerfano = function(){
+            if (table.isConnected) return false;
+            window.removeEventListener('scroll', update);
+            window.removeEventListener('resize', update);
+            wrap.remove();
+            return true;
+          };
           clones.push(update);
           update();
         }
+
+        /* Para las vistas que reemplazan la TABLA ENTERA por AJAX (/deudas): el
+           clon viejo queda atado a una tabla que ya no está en el documento.
+           Descarta esos clones, con sus listeners, y arma los que falten
+           (setup() saltea las tablas que ya tienen el suyo). */
+        window.rearmarEncabezadosFlotantes = function(){
+          clones = clones.filter(function(update){ return !update.descartarSiHuerfano(); });
+          document.querySelectorAll('table.table-sticky').forEach(function(t){ setup(t); });
+        };
 
         function init(){
           try { applyCssStickyTop(); } catch(e_top0) {}

@@ -163,6 +163,88 @@ class TestDeudas:
         espera_aria(pagina, "monto", "none")
 
 
+class TestEncabezadoFlotante:
+    """El encabezado flotante es un clon del <thead> (layout.html, .sticky-thead-wrap)."""
+
+    CLON = ".sticky-thead-wrap"
+
+    def flechas(self, p, raiz):
+        return p.eval_on_selector_all(
+            f"{raiz} .cob-sort-arrow", "els => els.map(e => e.textContent.trim())")
+
+    def comprobar(self, p, clave, valor):
+        """Un solo clon, a la vista, alineado y con las mismas flechas que la tabla."""
+        espera_aria(p, clave, valor)
+        clon = p.locator(self.CLON)
+        pw.expect(clon).to_have_count(1)
+        pw.expect(clon).to_be_visible()
+        assert self.flechas(p, self.CLON) == self.flechas(p, "#cobTable")
+        lados = "els => els.map(e => Math.round(e.getBoundingClientRect().left))"
+        reales = p.eval_on_selector_all("#cobTable th", lados)
+        clonados = p.eval_on_selector_all(f"{self.CLON} th", lados)
+        assert len(reales) == len(clonados) == 11
+        assert max(abs(a - b) for a, b in zip(reales, clonados)) <= 3
+
+    def ordenar_desde_el_clon(self, p, clave):
+        with p.expect_response(lambda r: "/deudas?" in r.url):
+            p.click(f'{self.CLON} a[data-sort-key="{clave}"]')
+
+    def test_sobrevive_a_un_refresco_ajax(self, pagina):
+        pagina.goto("/deudas")
+        pagina.mouse.wheel(0, 500)
+        pw.expect(pagina.locator(self.CLON)).to_be_visible()
+        y = pagina.evaluate("window.scrollY")
+        # Ordenar sin mover la pantalla, como con el teclado
+        with pagina.expect_response(lambda r: "/deudas?" in r.url):
+            pagina.evaluate("document.querySelector('#cobTable a[data-sort-key=monto]').click()")
+        self.comprobar(pagina, "monto", "ascending")
+        pagina.mouse.wheel(0, -40)  # el clon viejo se apagaba en el primer scroll
+        pagina.wait_for_function("y => window.scrollY < y", arg=y)
+        self.comprobar(pagina, "monto", "ascending")
+
+    def test_ordena_con_el_mouse_sin_acumular_clones(self, pagina):
+        pagina.goto("/deudas")
+        pagina.evaluate("window.__sinRecargar = true")
+        pagina.mouse.wheel(0, 500)
+        for valor in ("ascending", "descending", "ascending", "descending"):
+            self.ordenar_desde_el_clon(pagina, "monto")
+            self.comprobar(pagina, "monto", valor)
+        assert montos(pagina) == CIEN[::-1][:20]
+        assert pagina.evaluate("window.__sinRecargar") is True
+        pagina.evaluate("window.scrollTo(0, 0)")
+        pw.expect(pagina.locator(self.CLON)).to_be_hidden()
+
+    def test_conserva_el_scroll_horizontal(self, pagina):
+        posicion = f"document.querySelector('{self.CLON} th').getBoundingClientRect().left"
+        pagina.goto("/deudas")
+        pagina.evaluate("document.querySelector('#cobResults .table-responsive').scrollLeft = 200")
+        pagina.mouse.wheel(0, 500)
+        pw.expect(pagina.locator(self.CLON)).to_be_visible()
+        antes = pagina.evaluate(posicion)
+        self.ordenar_desde_el_clon(pagina, "dias")
+        espera_aria(pagina, "dias", "ascending")
+        assert pagina.evaluate("document.querySelector('#cobResults .table-responsive').scrollLeft") == 200
+        assert pagina.evaluate(posicion) == antes
+
+    def test_no_agrega_paradas_de_teclado_ni_ids(self, pagina):
+        pagina.goto("/deudas")
+        pagina.mouse.wheel(0, 500)
+        self.ordenar_desde_el_clon(pagina, "monto")
+        self.comprobar(pagina, "monto", "ascending")
+        assert pagina.eval_on_selector_all(
+            f"{self.CLON} :is(a, button, input, select, [tabindex])", "els => els.filter(e => e.tabIndex >= 0).length") == 0
+        assert pagina.locator(f"{self.CLON} [id]").count() == 0
+        # El foco queda en el encabezado real, no en el clon que se descartó
+        assert pagina.evaluate("document.activeElement.closest('#cobTable') !== null")
+
+    @pytest.mark.parametrize("ruta", ["/status", "/historial", "/clientes", "/empresas"])
+    def test_las_otras_pantallas_siguen_con_un_clon_por_tabla(self, pagina, ruta):
+        pagina.goto(ruta)
+        tablas = pagina.locator("table.table-sticky").count()
+        assert tablas > 0
+        assert pagina.locator(self.CLON).count() == tablas
+
+
 class TestBorradorSinMarca:
     def elegir(self, p, cliente, empresa):
         """Elige por código: Tom Select tapa los <select> nativos."""
