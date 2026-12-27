@@ -2,6 +2,8 @@ from flask import Blueprint, render_template, request, redirect, url_for, jsonif
 
 from flask import current_app
 
+from werkzeug.exceptions import BadRequest
+
 from flask import session
 
 from datetime import date, datetime, timedelta
@@ -49,10 +51,9 @@ from ..models import (
     condiciones_estado_cobranza,
     estado_cobranza_de,
     hoy_negocio,
-    vencimiento_efectivo_expr,
 )
 
-from sqlalchemy import func, text, or_, and_, case
+from sqlalchemy import func, text, or_, and_, case, cast, select, String
 
 from sqlalchemy.exc import OperationalError
 
@@ -64,6 +65,7 @@ from flask_login import current_user
 
 from ..utils.company_products import parse_dynamic_table, read_dataframe_from_bytes, validate_filename
 
+from ..utils.montos import MontoInvalido, parse_monto
 from ..utils.search import client_search_filter, company_search_filter, normalize_term, unaccent_lower
 
 
@@ -333,6 +335,12 @@ def _endpoint_to_module(endpoint: str) -> str:
 
         "empresas_productos_view": "empresas",
 
+        # Tabla que despliega el boton "Ver" de cada fila: un endpoint por
+        # pantalla para que cada uno herede el permiso de la suya.
+        "clientes_cobranzas_atrasadas": "clientes",
+
+        "empresas_cobranzas_atrasadas": "empresas",
+
         "pedidos": "pedidos",
 
         "pedido_nuevo": "pedidos",
@@ -564,6 +572,8 @@ def mail_pagos():
         .join(Company, Order.company_id == Company.id)
 
         .filter(CollectionPayment.kind.in_(["PAYMENT", "CREDIT_NOTE"]))
+
+        .filter(CollectionPayment.voided_at.is_(None))
 
         .options(
 
@@ -1088,56 +1098,13 @@ def _only_digits(v: str) -> str:
 
 
 
-def _parse_money_like(raw: str) -> float:
-
-    s = (raw or "").strip()
-
-    if not s:
-
-        return 0.0
-
-    s = s.replace(" ", "")
-
-    if "," in s and "." in s:
-
-        s = s.replace(".", "").replace(",", ".")
-
-    elif "," in s:
-
-        s = s.replace(",", ".")
-
-    else:
-
-        if "." in s:
-
-            try:
-
-                parts = s.split(".")
-
-                all_digits = all((p.isdigit() or p == "") for p in parts)
-
-                last = parts[-1] if parts else ""
-
-                if all_digits and (len(parts) > 2 or len(last) == 3):
-
-                    s = "".join(parts)
-
-            except Exception:
-
-                pass
-
-    s = "".join([ch for ch in s if (ch.isdigit() or ch in [".", "-"])])
-
-    try:
-
-        return float(s)
-
-    except Exception:
-
-        return 0.0
-
-
-
+@bp.app_errorhandler(MontoInvalido)
+def _monto_invalido(err):
+    """Un importe que no se entiende no se guarda: 400 con el motivo, como los abort(400, ...)."""
+    db.session.rollback()
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in (request.headers.get("Accept") or ""):
+        return jsonify({"ok": False, "error": str(err)}), 400
+    return BadRequest(str(err)).get_response()
 
 
 def _balance_owner_user_id():
@@ -1358,9 +1325,9 @@ def api_cobranzas_set_saldo_historico():
 
 
 
-    desired_total = _parse_money_like(desired_total_raw)
+    desired_total = parse_monto(desired_total_raw, con_signo=True)
 
-    computed_total = _parse_money_like(computed_raw)
+    computed_total = parse_monto(computed_raw, con_signo=True)
 
     adjustment = float(desired_total or 0.0) - float(computed_total or 0.0)
 
@@ -1583,76 +1550,6 @@ def usuarios_salir_soporte():
     session.pop("impersonate_user_id", None)
 
     return redirect(url_for("main.usuarios"))
-
-
-
-
-
-def _parse_amount_like(s: str):
-
-    s = (s or "").strip()
-
-    if s == "":
-
-        return None
-
-    s = s.replace(" ", "")
-
-    if "," in s and "." in s:
-
-        s = s.replace(".", "").replace(",", ".")
-
-    else:
-
-        if "," in s:
-
-            s = s.replace(",", ".")
-
-        else:
-
-            parts = s.split(".")
-
-            # Si hay puntos y el último grupo tiene 3 dígitos, asumir miles (p.ej. 3.040 o 1.245.340)
-
-            # y eliminar los puntos. Esto evita que float("3.040") se convierta en 3.04.
-
-            try:
-
-                if len(parts) > 1:
-
-                    last = parts[-1]
-
-                    if last.isdigit() and len(last) == 3 and all(p.isdigit() for p in parts):
-
-                        s = "".join(parts)
-
-                    elif len(parts) > 2:
-
-                        # múltiples puntos (sin coma): casi seguro miles
-
-                        if all(p.isdigit() for p in parts):
-
-                            s = "".join(parts)
-
-            except Exception:
-
-                pass
-
-    try:
-
-        return float(s)
-
-    except Exception:
-
-        try:
-
-            digits = _only_digits(s)
-
-            return float(digits) if digits != "" else None
-
-        except Exception:
-
-            return None
 
 
 
@@ -1964,7 +1861,15 @@ def _compute_alerts_for_all_clients(
 
     include_inactivity_alerts: bool = False,
 
+    client_id: Optional[int] = None,
+
+    company_id: Optional[int] = None,
+
 ):
+
+    # client_id / company_id acotan SOLO las cobranzas atrasadas. Los usa la tabla
+    # del boton "Ver": pasa por aca para que el filtro (y por lo tanto el numero
+    # del boton) sea el mismo que el del listado, no una copia.
 
     # Alertas activas = entregas vencidas + cobranzas vencidas.
 
@@ -2208,6 +2113,16 @@ def _compute_alerts_for_all_clients(
 
             Collection.query
 
+            .options(
+
+                joinedload(Collection.order).joinedload(Order.client),
+
+                joinedload(Collection.order).joinedload(Order.company),
+
+                joinedload(Collection.order).joinedload(Order.logistics),
+
+            )
+
             .join(Order, Collection.order_id == Order.id)
 
             .outerjoin(LogisticsStatus, LogisticsStatus.order_id == Order.id)
@@ -2233,6 +2148,14 @@ def _compute_alerts_for_all_clients(
             if uid is not None:
 
                 q_cob = q_cob.filter(Order.owner_user_id == uid)
+
+        if client_id is not None:
+
+            q_cob = q_cob.filter(Order.client_id == int(client_id))
+
+        if company_id is not None:
+
+            q_cob = q_cob.filter(Order.company_id == int(company_id))
 
         for coll in q_cob.all():
 
@@ -2387,6 +2310,8 @@ def _compute_alerts_for_all_clients(
                 "message": "Cobranza atrasada",
 
                 "severity": "warning",
+
+                "company_id": int(o.company_id),
 
                 "company": comp_name,
 
@@ -4416,6 +4341,103 @@ def index():
 
 
 
+def _contar_alertas_por(alertas, campo: str) -> dict:
+    """{id: cantidad de alertas}, con `campo` = "client_id" o "company_id"."""
+    conteos = {}
+    for a in alertas or []:
+        clave = a.get(campo)
+        if clave:
+            conteos[int(clave)] = conteos.get(int(clave), 0) + 1
+    return conteos
+
+
+def _pedidos_con_cobro_parcial(order_ids) -> set:
+    """Pedidos con badge PARCIAL, con el mismo criterio que /deudas: tienen algun
+    pago vigente (ni borrador ni anulado) o un borrador de cobranza."""
+    if not order_ids:
+        return set()
+    pagos = (
+        db.session.query(CollectionPayment.order_id)
+        .filter(CollectionPayment.order_id.in_(order_ids))
+        .filter(CollectionPayment.kind != "DRAFT")
+        .filter(CollectionPayment.voided_at.is_(None))
+    )
+    borradores = (
+        db.session.query(CollectionDraft.order_id)
+        .filter(CollectionDraft.order_id.in_(order_ids))
+    )
+    return {int(oid) for (oid,) in pagos.union(borradores).all()}
+
+
+def _tabla_cobranzas_atrasadas(modulo: str, client_id=None, company_id=None):
+    """JSON {ok, count, html} con la tabla que despliega el boton "Ver".
+
+    QUE filas van lo decide _compute_alerts_for_all_clients, igual que el numero
+    del boton: atrasadas, sin saldar, no vistas ni pospuestas, y solo las del
+    vendedor si no hay acceso global.
+    """
+    # El permiso se chequea aca ademas de en enforce_module_permissions: ese hook
+    # envuelve su abort(403) en un `except Exception` que se lo traga.
+    if not _can_view_module(modulo):
+        abort(403)
+    if not _has_global_access() and _effective_user_id() is None:
+        abort(403)
+
+    alertas = _compute_alerts_for_all_clients(
+        datetime.utcnow(), client_id=client_id, company_id=company_id
+    )
+    order_ids = [a["order_id"] for a in alertas]
+    cobranzas = []
+    if order_ids:
+        cobranzas = (
+            Collection.query
+            .options(
+                joinedload(Collection.order).joinedload(Order.client),
+                joinedload(Collection.order).joinedload(Order.company),
+                joinedload(Collection.order).joinedload(Order.logistics),
+            )
+            .filter(Collection.order_id.in_(order_ids))
+            .all()
+        )
+    parciales = _pedidos_con_cobro_parcial(order_ids)
+    hoy = hoy_negocio()
+    filas = []
+    for coll in cobranzas:
+        vencimiento = coll.vencimiento_efectivo
+        filas.append({
+            "coll": coll,
+            "order": coll.order,
+            "vencimiento": vencimiento,
+            "vencimiento_calculado": coll.fecha_pago_estimada is None,
+            "dias_atraso": (hoy - vencimiento.date()).days if vencimiento else None,
+            "estado": estado_cobranza_de(coll, hoy),
+            "parcial": coll.order_id in parciales,
+        })
+    # Lo mas atrasado arriba; el id desempata para que el orden sea estable.
+    filas.sort(key=lambda f: (-(f["dias_atraso"] or 0), f["order"].id))
+
+    # Sin render_template a proposito: correria los context processors, y el de la
+    # campana vuelve a calcular las alertas de TODOS los clientes.
+    plantilla = current_app.jinja_env.get_template("_cobranzas_atrasadas_tabla.html")
+    resp = jsonify({"ok": True, "count": len(filas), "html": plantilla.render(filas=filas)})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.get("/clientes/<int:client_id>/cobranzas_atrasadas")
+def clientes_cobranzas_atrasadas(client_id: int):
+    _require_owner(Client.query.get_or_404(client_id))
+    return _tabla_cobranzas_atrasadas("clientes", client_id=client_id)
+
+
+@bp.get("/empresas/<int:company_id>/cobranzas_atrasadas")
+def empresas_cobranzas_atrasadas(company_id: int):
+    # Las empresas son compartidas entre vendedores: lo que se acota por dueño son
+    # las cobranzas, adentro de _compute_alerts_for_all_clients.
+    Company.query.get_or_404(company_id)
+    return _tabla_cobranzas_atrasadas("empresas", company_id=company_id)
+
+
 @bp.get("/clientes")
 
 def clientes():
@@ -4579,7 +4601,9 @@ def clientes():
 
 
 
-    alerts_by_client = {}
+    # Solo los conteos: el detalle lo pide el boton "Ver" al abrirse
+    # (clientes_cobranzas_atrasadas), con este mismo filtro.
+    alert_counts = {}
 
     total_active_alerts = 0
 
@@ -4591,209 +4615,9 @@ def clientes():
 
             active_alerts = _compute_alerts_for_all_clients(datetime.utcnow()) or []
 
-        total_active_alerts = int(len(active_alerts) or 0)
+        total_active_alerts = len(active_alerts)
 
-        order_ids = sorted({int(a.get("order_id")) for a in active_alerts if a and a.get("order_id")})
-
-        orders = []
-
-        if order_ids:
-
-            oq = (
-
-                Order.query
-
-                .options(
-
-                    selectinload(Order.logistics),
-
-                    selectinload(Order.collection),
-
-                    selectinload(Order.company),
-
-                )
-
-                .filter(Order.id.in_(order_ids))
-
-            )
-
-            if not _has_global_access():
-
-                uid = _effective_user_id()
-
-                if uid is not None:
-
-                    oq = oq.filter(or_(Order.owner_user_id == uid, Order.owner_user_id.is_(None)))
-
-            orders = oq.all()
-
-        order_map = {int(o.id): o for o in (orders or []) if o and o.id}
-
-
-
-        for a in active_alerts:
-
-            if not a:
-
-                continue
-
-            try:
-
-                cid = int(a.get("client_id") or 0)
-
-            except Exception:
-
-                cid = 0
-
-            if not cid:
-
-                continue
-
-            try:
-
-                oid = int(a.get("order_id") or 0)
-
-            except Exception:
-
-                oid = 0
-
-            state_kind = (a.get("kind") or "").strip().upper()
-
-            ui_kind = ""
-
-            if state_kind == "COBRANZA_ATRASADA":
-
-                ui_kind = "COBRANZA"
-
-            elif state_kind == "ENTREGA_ATRASADA":
-
-                ui_kind = "MERCADERIA"
-
-            else:
-
-                ui_kind = state_kind
-
-
-
-            o = order_map.get(oid) if oid else None
-
-            coll = getattr(o, "collection", None) if o else None
-
-            lg = getattr(o, "logistics", None) if o else None
-
-            company_name = None
-
-            try:
-
-                company_name = (getattr(getattr(o, "company", None), "nombre", None) if o else None) or (a.get("company") or None)
-
-            except Exception:
-
-                company_name = (a.get("company") or None)
-
-
-
-            item = {
-
-                "client_id": cid,
-
-                "client_name": a.get("client_name"),
-
-                "order_id": oid,
-
-                "kind": ui_kind,
-
-                "state_kind": state_kind,
-
-                "message": a.get("message"),
-
-                "severity": a.get("severity"),
-
-                "company": company_name,
-
-            }
-
-            if ui_kind == "COBRANZA":
-
-                try:
-
-                    item["cob_entrega_efectiva"] = (coll.fecha_entrega_efectiva.date().isoformat() if coll and coll.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["cob_entrega_efectiva"] = ""
-
-                try:
-
-                    item["cob_monto"] = (str(coll.monto) if coll and coll.monto is not None else "")
-
-                except Exception:
-
-                    item["cob_monto"] = ""
-
-                try:
-
-                    item["cob_forma_pago"] = ((coll.forma_pago.value if coll and coll.forma_pago else "") or "")
-
-                except Exception:
-
-                    item["cob_forma_pago"] = ""
-
-                try:
-
-                    item["cob_pago_estimado"] = (coll.fecha_pago_estimada.date().isoformat() if coll and coll.fecha_pago_estimada else "")
-
-                except Exception:
-
-                    item["cob_pago_estimado"] = ""
-
-                try:
-
-                    item["cob_cobro_efectivo"] = (coll.fecha_cobro_efectiva.date().isoformat() if coll and coll.fecha_cobro_efectiva else "")
-
-                except Exception:
-
-                    item["cob_cobro_efectivo"] = ""
-
-            elif ui_kind == "MERCADERIA":
-
-                item["st_has_logistics"] = bool(lg is not None)
-
-                try:
-
-                    item["st_fecha_compra"] = (lg.fecha_compra.date().isoformat() if lg and lg.fecha_compra else "")
-
-                except Exception:
-
-                    item["st_fecha_compra"] = ""
-
-                try:
-
-                    item["st_entrega_estimada"] = (lg.fecha_entrega_estimada.date().isoformat() if lg and lg.fecha_entrega_estimada else "")
-
-                except Exception:
-
-                    item["st_entrega_estimada"] = ""
-
-                try:
-
-                    item["st_entrega_efectiva"] = (lg.fecha_entrega_efectiva.date().isoformat() if lg and lg.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["st_entrega_efectiva"] = ""
-
-                try:
-
-                    item["st_precio"] = (str(lg.precio) if lg and lg.precio is not None else "")
-
-                except Exception:
-
-                    item["st_precio"] = ""
-
-
-
-            alerts_by_client.setdefault(cid, []).append(item)
+        alert_counts = _contar_alertas_por(active_alerts, "client_id")
 
     except Exception:
 
@@ -4819,7 +4643,7 @@ def clientes():
 
         companies=companies,
 
-        alerts_by_client=alerts_by_client,
+        alert_counts=alert_counts,
 
         total_active_alerts=total_active_alerts,
 
@@ -5503,6 +5327,8 @@ def comisiones():
         .join(Company, Order.company_id == Company.id)
 
         .filter(CollectionPayment.kind == "PAYMENT")
+
+        .filter(CollectionPayment.voided_at.is_(None))
 
         .options(selectinload(CollectionPayment.order).selectinload(Order.client), selectinload(CollectionPayment.order).selectinload(Order.company))
 
@@ -9565,225 +9391,19 @@ def empresas():
 
 
 
-    alerts_by_company = {}
+    # Solo los conteos: el detalle lo pide el boton "Ver" al abrirse
+    # (empresas_cobranzas_atrasadas), con este mismo filtro.
+    alert_counts = {}
 
     total_active_alerts = 0
 
     try:
 
-        now_dt = datetime.utcnow()
+        active_alerts = _compute_alerts_for_all_clients(datetime.utcnow()) or []
 
-        active_alerts = _compute_alerts_for_all_clients(now_dt) or []
+        total_active_alerts = len(active_alerts)
 
-        total_active_alerts = int(len(active_alerts) or 0)
-
-        order_ids = sorted({int(a.get("order_id")) for a in active_alerts if a and a.get("order_id")})
-
-        orders = []
-
-        if order_ids:
-
-            oq = (
-
-                Order.query
-
-                .options(
-
-                    selectinload(Order.logistics),
-
-                    selectinload(Order.collection),
-
-                    selectinload(Order.company),
-
-                )
-
-                .filter(Order.id.in_(order_ids))
-
-            )
-
-            if not _has_global_access():
-
-                uid = _effective_user_id()
-
-                if uid is not None:
-
-                    oq = oq.filter(or_(Order.owner_user_id == uid, Order.owner_user_id.is_(None)))
-
-            orders = oq.all()
-
-        order_map = {int(o.id): o for o in (orders or []) if o and o.id}
-
-
-
-        for a in active_alerts:
-
-            if not a:
-
-                continue
-
-            try:
-
-                oid = int(a.get("order_id") or 0)
-
-            except Exception:
-
-                oid = 0
-
-            o = order_map.get(oid) if oid else None
-
-            if not o:
-
-                continue
-
-            try:
-
-                coid = int(getattr(o, "company_id", None) or 0)
-
-            except Exception:
-
-                coid = 0
-
-            if not coid:
-
-                continue
-
-
-
-            state_kind = (a.get("kind") or "").strip().upper()
-
-            ui_kind = ""
-
-            if state_kind == "COBRANZA_ATRASADA":
-
-                ui_kind = "COBRANZA"
-
-            elif state_kind == "ENTREGA_ATRASADA":
-
-                ui_kind = "MERCADERIA"
-
-            else:
-
-                ui_kind = state_kind
-
-
-
-            coll = getattr(o, "collection", None)
-
-            lg = getattr(o, "logistics", None)
-
-            company_name = None
-
-            try:
-
-                company_name = (getattr(getattr(o, "company", None), "nombre", None) if o else None) or (a.get("company") or None)
-
-            except Exception:
-
-                company_name = (a.get("company") or None)
-
-
-
-            item = {
-
-                "client_id": a.get("client_id"),
-
-                "client_name": a.get("client_name"),
-
-                "order_id": oid,
-
-                "kind": ui_kind,
-
-                "state_kind": state_kind,
-
-                "message": a.get("message"),
-
-                "severity": a.get("severity"),
-
-                "company": company_name,
-
-            }
-
-            if ui_kind == "COBRANZA":
-
-                try:
-
-                    item["cob_entrega_efectiva"] = (coll.fecha_entrega_efectiva.date().isoformat() if coll and coll.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["cob_entrega_efectiva"] = ""
-
-                try:
-
-                    item["cob_monto"] = (str(coll.monto) if coll and coll.monto is not None else "")
-
-                except Exception:
-
-                    item["cob_monto"] = ""
-
-                try:
-
-                    item["cob_forma_pago"] = ((coll.forma_pago.value if coll and coll.forma_pago else "") or "")
-
-                except Exception:
-
-                    item["cob_forma_pago"] = ""
-
-                try:
-
-                    item["cob_pago_estimado"] = (coll.fecha_pago_estimada.date().isoformat() if coll and coll.fecha_pago_estimada else "")
-
-                except Exception:
-
-                    item["cob_pago_estimado"] = ""
-
-                try:
-
-                    item["cob_cobro_efectivo"] = (coll.fecha_cobro_efectiva.date().isoformat() if coll and coll.fecha_cobro_efectiva else "")
-
-                except Exception:
-
-                    item["cob_cobro_efectivo"] = ""
-
-            elif ui_kind == "MERCADERIA":
-
-                item["st_has_logistics"] = bool(lg is not None)
-
-                try:
-
-                    item["st_fecha_compra"] = (lg.fecha_compra.date().isoformat() if lg and lg.fecha_compra else "")
-
-                except Exception:
-
-                    item["st_fecha_compra"] = ""
-
-                try:
-
-                    item["st_entrega_estimada"] = (lg.fecha_entrega_estimada.date().isoformat() if lg and lg.fecha_entrega_estimada else "")
-
-                except Exception:
-
-                    item["st_entrega_estimada"] = ""
-
-                try:
-
-                    item["st_entrega_efectiva"] = (lg.fecha_entrega_efectiva.date().isoformat() if lg and lg.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["st_entrega_efectiva"] = ""
-
-                try:
-
-                    item["st_precio"] = (str(lg.precio) if lg and lg.precio is not None else "")
-
-                except Exception:
-
-                    item["st_precio"] = ""
-
-
-
-            alerts_by_company.setdefault(coid, []).append(item)
+        alert_counts = _contar_alertas_por(active_alerts, "company_id")
 
     except Exception:
 
@@ -9811,7 +9431,7 @@ def empresas():
 
         q=q,
 
-        alerts_by_company=alerts_by_company,
+        alert_counts=alert_counts,
 
         total_active_alerts=total_active_alerts,
 
@@ -11083,13 +10703,7 @@ def api_pedidos_drafts_upsert():
 
         d.forma_pago = None
 
-    try:
-
-        d.precio_final = _parse_amount_like(request.form.get("precio_final"))
-
-    except Exception:
-
-        pass
+    d.precio_final = parse_monto(request.form.get("precio_final"))
 
 
 
@@ -11197,7 +10811,7 @@ def historial_update(order_id: int):
 
     descripcion = request.form.get("descripcion")
 
-    monto = request.form.get("monto", type=float)
+    monto = parse_monto(request.form.get("monto"))
 
     entrega_efectiva_raw = (request.form.get("fecha_entrega_efectiva") or "").strip()
     entrega_efectiva_present = ("fecha_entrega_efectiva" in request.form)
@@ -11329,7 +10943,7 @@ def pedidos_create():
 
     precio_final_raw = request.form.get("precio_final")
 
-    precio_final = _parse_amount_like(precio_final_raw)
+    precio_final = parse_monto(precio_final_raw)
 
     forma_pago = (request.form.get("forma_pago") or "").strip().upper() or None
 
@@ -11423,7 +11037,9 @@ def pedidos_create():
 
         order.descripcion = descripcion
 
-        order.precio_final = precio_final
+        # Al editar, un monto sin tocar no viene en el form: queda el que estaba.
+        if precio_final_raw is not None:
+            order.precio_final = precio_final
 
         order.forma_pago = forma_pago_enum
 
@@ -11537,7 +11153,8 @@ def pedidos_create():
 
         logistics.descripcion = descripcion
 
-        logistics.precio = precio_final
+        if precio_final_raw is not None:
+            logistics.precio = precio_final
 
         logistics.forma_pago = order.forma_pago
 
@@ -11551,7 +11168,7 @@ def pedidos_create():
 
                                     fecha_entrega_estimada=fecha_estimada, nota=nota, descripcion=descripcion,
 
-                                    precio=precio_final, forma_pago=order.forma_pago, forma_pago_detalle=order.forma_pago_detalle)
+                                    precio=order.precio_final, forma_pago=order.forma_pago, forma_pago_detalle=order.forma_pago_detalle)
 
         db.session.add(logistics)
 
@@ -11891,13 +11508,9 @@ def status_update(order_id: int):
 
         precio_is_set = True
 
-        try:
-
-            precio = float(precio_raw) if str(precio_raw).strip() != "" else None
-
-        except Exception:
-
-            precio = None
+        precio = parse_monto(precio_raw)
+        # Vacío sobre un precio que ya estaba vacío = no lo tocaron: no pisar pedido ni cobranza.
+        precio_is_set = precio is not None or logistics.precio is not None
 
     forma_pago_raw = request.form.get("forma_pago")
 
@@ -12192,6 +11805,95 @@ def cobranzas_mark_entregado(order_id: int):
 
 
 
+
+
+# Formas de pago que ofrece el <select> de /deudas, en orden alfabético de la
+# etiqueta VISIBLE. Cualquier otro valor guardado se ve como "-" (sin dato).
+FORMAS_PAGO_DEUDAS = (
+    "CHEQUE",  # Cheque (genérico)
+    "CHEQUE_PROPIO",  # Cheque propio
+    "CHEQUE_TERCEROS",  # Cheque terceros
+    "E-CHEQ",  # E-CHEQ
+    "EFECTIVO",  # Efectivo
+    "NO_SE_SABE",  # No se sabe
+    "TRANSFERENCIA",  # Transferencia
+    "VARIAS",  # Varias
+)
+
+
+def _expresiones_orden_deudas(cond_cob, partial_exists, hoy: date) -> dict:
+    """Clave de `sort` -> expresión SQL por la que se ordena /deudas.
+
+    Es también la WHITELIST: una clave que no está acá se ignora. Lo que llega
+    por la URL sólo se usa para buscar en este dict, nunca se interpola en SQL.
+
+    Cada expresión ordena por el valor que MUESTRA cobranzas.html y da NULL
+    cuando la celda se ve vacía o "-" (los NULL van siempre al final). Si
+    cambia lo que muestra una columna, cambiarlo también acá.
+
+    PRECONDICIÓN: la query tiene Collection, Order y LogisticsStatus en el FROM.
+    Client y Company se resuelven con subqueries correlacionados, así no chocan
+    con los join que agregan client_q / company_q.
+    """
+
+    def _de_cliente(col):
+        return select(col).where(Client.id == Order.client_id).correlate(Order).scalar_subquery()
+
+    def _de_empresa(col):
+        return select(col).where(Company.id == Order.company_id).correlate(Order).scalar_subquery()
+
+    def _texto(col):
+        return func.nullif(unaccent_lower(func.trim(col)), "")
+
+    # Misma cadena de respaldo que el <select>: cobranza -> pedido -> cliente -> empresa.
+    forma_pago = func.upper(
+        func.coalesce(
+            func.nullif(Collection.forma_pago_detalle, ""),
+            cast(Collection.forma_pago, String),
+            func.nullif(Order.forma_pago_detalle, ""),
+            cast(Order.forma_pago, String),
+            func.nullif(_de_cliente(Client.forma_pago_habitual), ""),
+            func.nullif(_de_empresa(Company.forma_pago_default), ""),
+        )
+    )
+
+    # "Días" muestra tres cosas distintas según el estado. Se llevan a una sola
+    # escala con signo, donde negativo = tarde y positivo = falta / antes:
+    #   en camino  -> entrega - hoy        ("Faltan N", "Llega hoy")
+    #   cobrado    -> vencimiento - cobro  ("Atraso N", "Antes N", "En término")
+    #   el resto   -> vencimiento - hoy    ("Atraso N", "Faltan N", "Vence hoy")
+    # Ascendente = primero lo más atrasado.
+    dias = case(
+        (cond_cob.en_camino, func.date(cond_cob.entrega) - hoy),
+        (cond_cob.cobrado, cond_cob.vencimiento - func.date(Collection.fecha_cobro_efectiva)),
+        else_=cond_cob.vencimiento - hoy,
+    )
+
+    # Orden de Status: atrasado, parcial, a cobrar, en camino, cobrado. Respeta
+    # el agrupado por defecto (arriba ATRASADO y PARCIAL, abajo COBRADO).
+    # PARCIAL es ortogonal: si además está atrasado cuenta como atrasado, y si
+    # ya se cobró el badge PARCIAL no se muestra, así que cuenta como cobrado.
+    status = case(
+        (cond_cob.cobrado, 4),
+        (cond_cob.atrasado, 0),
+        (partial_exists, 1),
+        (cond_cob.a_cobrar, 2),
+        else_=3,
+    )
+
+    return {
+        "cliente": _texto(_de_cliente(Client.apellido)),
+        "empresa": _texto(_de_empresa(Company.nombre)),
+        "fecha_compra": func.date(func.coalesce(LogisticsStatus.fecha_compra, Order.created_at)),
+        "entrega_efectiva": func.date(cond_cob.entrega),
+        # Un monto 0 se muestra vacío.
+        "monto": func.nullif(Collection.monto, 0),
+        "forma_pago": case({fp: i for i, fp in enumerate(FORMAS_PAGO_DEUDAS)}, value=forma_pago),
+        "vencimiento": cond_cob.vencimiento,
+        "dias": dias,
+        "cobro_efectivo": func.date(Collection.fecha_cobro_efectiva),
+        "status": status,
+    }
 
 
 @bp.get("/deudas")
@@ -12542,10 +12244,6 @@ def deudas_pendientes():
 
     sort = (request.args.get("sort") or "").strip().lower()
 
-    if sort not in ("entrega_efectiva", "vencimiento"):
-
-        sort = ""
-
     direction = (request.args.get("direction") or "asc").strip().lower()
 
     if direction not in ("asc", "desc"):
@@ -12564,11 +12262,31 @@ def deudas_pendientes():
 
         now_date_local = date.today()
 
-    if estados:
+    partial_pay_exists = (
 
-        from sqlalchemy import or_, exists
+        db.session.query(CollectionPayment.id)
 
-        conds = []
+        .filter(CollectionPayment.order_id == Order.id)
+
+        .filter(CollectionPayment.kind != "DRAFT")
+
+        .exists()
+
+    )
+
+    try:
+
+        partial_pay_exists = _safe_filter_not_voided(
+
+            db.session.query(CollectionPayment.id)
+
+            .filter(CollectionPayment.order_id == Order.id)
+
+            .filter(CollectionPayment.kind != "DRAFT")
+
+        ).exists()
+
+    except Exception:
 
         partial_pay_exists = (
 
@@ -12582,52 +12300,36 @@ def deudas_pendientes():
 
         )
 
-        try:
+    partial_draft_exists = (
 
-            partial_pay_exists = _safe_filter_not_voided(
+        db.session.query(CollectionDraft.id)
 
-                db.session.query(CollectionPayment.id)
+        .filter(CollectionDraft.order_id == Order.id)
 
-                .filter(CollectionPayment.order_id == Order.id)
+        .exists()
 
-                .filter(CollectionPayment.kind != "DRAFT")
+    )
 
-            ).exists()
-
-        except Exception:
-
-            partial_pay_exists = (
-
-                db.session.query(CollectionPayment.id)
-
-                .filter(CollectionPayment.order_id == Order.id)
-
-                .filter(CollectionPayment.kind != "DRAFT")
-
-                .exists()
-
-            )
-
-        partial_draft_exists = (
-
-            db.session.query(CollectionDraft.id)
-
-            .filter(CollectionDraft.order_id == Order.id)
-
-            .exists()
-
-        )
-
-        partial_exists = or_(partial_pay_exists, partial_draft_exists)
+    partial_exists = or_(partial_pay_exists, partial_draft_exists)
 
 
 
-        # Estados de cobranza según la FUENTE ÚNICA DE VERDAD (backend/models.py).
-        # El vencimiento efectivo ya viene derivado (fecha_pago_estimada, o
-        # entrega efectiva + plazo de pago), así que el filtro coincide con el
-        # badge que pinta el template. Antes no coincidía: había filas con
-        # badge ATRASADO que este filtro nunca devolvía.
-        cond_cob = condiciones_estado_cobranza(now_date_local)
+    # Estados de cobranza según la FUENTE ÚNICA DE VERDAD (backend/models.py).
+    # El vencimiento efectivo ya viene derivado (fecha_pago_estimada, o
+    # entrega efectiva + plazo de pago), así que el filtro coincide con el
+    # badge que pinta el template. Antes no coincidía: había filas con
+    # badge ATRASADO que este filtro nunca devolvía.
+    cond_cob = condiciones_estado_cobranza(now_date_local)
+
+    orden_exprs = _expresiones_orden_deudas(cond_cob, partial_exists, now_date_local)
+
+    if sort not in orden_exprs:
+
+        sort = ""
+
+    if estados:
+
+        conds = []
 
         # Filtros excluyentes (no mezclar)
 
@@ -12764,27 +12466,7 @@ def deudas_pendientes():
 
 
 
-    sort_col = None
-
-    sort_entrega_expr = func.coalesce(
-        LogisticsStatus.fecha_entrega_efectiva,
-        Collection.fecha_entrega_efectiva,
-        LogisticsStatus.fecha_entrega_estimada,
-    )
-
-    if sort == "entrega_efectiva":
-
-        sort_col = sort_entrega_expr
-
-    elif sort == "vencimiento":
-
-        # Ordenar por el vencimiento EFECTIVO de la FUENTE ÚNICA DE VERDAD.
-        # Antes había dos ordenamientos distintos y ninguno era el de los
-        # filtros: en SQL se usaba coalesce(fecha_pago_estimada, entrega) SIN
-        # sumar el plazo de pago, y para el caso asc se reordenaba en Python
-        # con una tercera copia de la derivación. Ahora SQL alcanza para las
-        # dos direcciones, así que se borró el camino en Python.
-        sort_col = vencimiento_efectivo_expr()
+    sort_col = orden_exprs.get(sort)
 
     if sort_col is not None:
 
@@ -12959,37 +12641,18 @@ def deudas_pendientes():
 
             pass
 
-    try:
+    def _sort_url(sort_key: str) -> str:
 
-        sort_params_base = request.args.to_dict(flat=False)
+        # Conserva los filtros, alterna asc/desc y vuelve a la página 1.
+        params = request.args.to_dict(flat=False)
 
-        def _sort_url(sort_key: str) -> str:
+        params["sort"] = [sort_key]
 
-            params = dict(sort_params_base)
+        params["direction"] = ["desc" if (sort == sort_key and direction == "asc") else "asc"]
 
-            next_direction = "asc"
+        params["page"] = ["1"]
 
-            if sort == sort_key:
-
-                next_direction = "desc" if direction == "asc" else "asc"
-
-            params["sort"] = [sort_key]
-
-            params["direction"] = [next_direction]
-
-            params["page"] = ["1"]
-
-            return url_for("main.deudas_pendientes") + "?" + urlencode(params, doseq=True)
-
-        sort_entrega_url = _sort_url("entrega_efectiva")
-
-        sort_vencimiento_url = _sort_url("vencimiento")
-
-    except Exception:
-
-        sort_entrega_url = url_for("main.deudas_pendientes") + "?sort=entrega_efectiva&direction=asc&page=1"
-
-        sort_vencimiento_url = url_for("main.deudas_pendientes") + "?sort=vencimiento&direction=asc&page=1"
+        return url_for("main.deudas_pendientes") + "?" + urlencode(params, doseq=True)
 
 
 
@@ -13021,9 +12684,7 @@ def deudas_pendientes():
 
         current_direction=direction,
 
-        sort_entrega_url=sort_entrega_url,
-
-        sort_vencimiento_url=sort_vencimiento_url,
+        sort_url=_sort_url,
 
         total_count=total_count,
 
@@ -13927,6 +13588,8 @@ def api_cobranzas_pedidos_pendientes():
 
                 .filter(CollectionPayment.kind != "DRAFT")
 
+                .filter(CollectionPayment.voided_at.is_(None))
+
                 .all()
 
             ):
@@ -14143,39 +13806,14 @@ def nueva_cobranza_create():
 
 
 
-    def _parse_amount_inline(s: str) -> float:
+    # Validar TODOS los importes antes de tocar nada: mas abajo varios errores se ignoran.
+    for campo, valores in request.form.lists():
+        if campo in ("order_monto", "order_credit_note", "order_retenciones") or campo.endswith("_amount"):
+            for valor in valores:
+                parse_monto(valor)
 
-        try:
-
-            s = (s or "").strip()
-
-            if not s:
-
-                return 0.0
-
-            s = s.replace(" ", "")
-
-            if "," in s and "." in s:
-
-                s = s.replace(".", "").replace(",", ".")
-
-            elif "," in s:
-
-                s = s.replace(",", ".")
-
-            val = float(s)
-
-            if val < 0:
-
-                return 0.0
-
-            return float(val)
-
-        except Exception:
-
-            return 0.0
-
-
+    def _parse_amount(s: str) -> float:
+        return parse_monto(s) or 0.0
 
     raw_nc = (request.form.get("order_credit_note") or "").strip()
 
@@ -14209,7 +13847,7 @@ def nueva_cobranza_create():
 
                 continue
 
-            amount_val = _parse_amount_inline(amount_raw)
+            amount_val = _parse_amount(amount_raw)
 
             if amount_val > 0:
 
@@ -14229,7 +13867,7 @@ def nueva_cobranza_create():
 
         if not items and (legacy_raw or "").strip():
 
-            legacy_val = _parse_amount_inline(legacy_raw)
+            legacy_val = _parse_amount(legacy_raw)
 
             if legacy_val > 0:
 
@@ -14780,34 +14418,6 @@ def nueva_cobranza_create():
         except Exception:
 
             return False
-
-
-
-    def _parse_amount(s: str) -> float:
-
-        s = (s or "").strip()
-
-        if not s:
-
-            return 0.0
-
-        s = s.replace(" ", "")
-
-        # Soportar formatos: 1234.56 / 1234,56 / 1.234,56
-
-        if "," in s and "." in s:
-
-            # asume '.' miles y ',' decimal
-
-            s = s.replace(".", "").replace(",", ".")
-
-        elif "," in s:
-
-            s = s.replace(",", ".")
-
-        return float(s)
-
-
 
     try:
 
@@ -16379,7 +15989,12 @@ def cobranzas_update(order_id: int):
 
     monto_present = ("monto" in request.form)
 
-    monto = request.form.get("monto", type=float)
+    monto = parse_monto(request.form.get("monto"))
+
+    # Vacío sobre una cobranza que ya no tenía monto = no lo tocaron: no borrar los precios
+    # del pedido y de logística. Borrar un monto que sí estaba sigue funcionando.
+    if monto is None and coll.monto is None:
+        monto_present = False
 
     forma_pago_raw = request.form.get("forma_pago")
 
@@ -16492,7 +16107,7 @@ def cobranzas_update(order_id: int):
 
     if monto_present:
 
-        # Si el input se vacía, el hidden llega como "" y request.form.get(..., type=float) devuelve None.
+        # Si el input se vacía, el hidden llega como "" y parse_monto devuelve None.
 
         # En ese caso, persistimos NULL para permitir limpiar el monto.
 
@@ -17237,7 +16852,7 @@ def pedidos_edit(order_id: int):
 
     precio_final_raw = request.form.get("precio_final")
 
-    precio_final = _parse_amount_like(precio_final_raw) if precio_final_raw is not None else None
+    precio_final = parse_monto(precio_final_raw)
 
     if precio_final_raw is not None:
 

@@ -46,9 +46,8 @@ from ..models import Client, Company
 
 # Mapa de normalizacion de acentos. Ambas cadenas DEBEN tener el mismo largo:
 # translate() mapea caracter a caracter por posicion.
-# Se incluyen las mayusculas acentuadas aunque siempre se aplica lower() antes,
-# para que el mapa siga siendo correcto si alguien reusa estas constantes sin
-# bajar a minuscula primero.
+# Las mayusculas acentuadas son necesarias: translate() se aplica ANTES que
+# lower() (ver unaccent_lower).
 ACCENT_SOURCE = "aeiouunAEIOUUN"
 ACCENTED_CHARS = "áéíóúüñÁÉÍÓÚÜÑ"
 
@@ -58,12 +57,16 @@ _PY_ACCENT_MAP = str.maketrans(ACCENTED_CHARS, ACCENT_SOURCE)
 
 
 def unaccent_lower(col):
-    """Devuelve la expresion SQL `translate(lower(col), acentos, sin_acentos)`.
+    """Devuelve la expresion SQL `lower(translate(col, acentos, sin_acentos))`.
 
-    Equivalente a `unaccent(lower(col))` pero sin depender de la extension
+    Equivalente a `lower(unaccent(col))` pero sin depender de la extension
     `unaccent`, que no esta instalada en esta base.
+
+    El orden importa: en una base con LC_CTYPE "C", lower() no toca las letras
+    no ASCII. Con lower() adentro, "Ñandu" quedaba "Nandu" con N mayuscula: no
+    lo encontraba la busqueda y se ordenaba antes que todas las minusculas.
     """
-    return func.translate(func.lower(col), ACCENTED_CHARS, ACCENT_SOURCE)
+    return func.lower(func.translate(col, ACCENTED_CHARS, ACCENT_SOURCE))
 
 
 def normalize_term(q):
@@ -106,7 +109,7 @@ def company_search_filter(q):
       - Company.nombre -> la RAZON SOCIAL (label "Razon social")
       - Company.marca  -> la MARCA / fantasia (label "Marca"), que es nullable
 
-    Company.marca puede ser NULL. `translate(lower(NULL))` da NULL y
+    Company.marca puede ser NULL. `lower(translate(NULL))` da NULL y
     `NULL LIKE patron` da NULL, que dentro de un OR se comporta como falso
     sin descartar la fila por las otras condiciones. Es el comportamiento
     correcto y no hace falta un coalesce().

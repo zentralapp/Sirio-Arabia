@@ -20,6 +20,7 @@
          del bloque content, o sea ANTES de js/app.js, y necesitan que
          window.SirioFechas ya exista. -->
     <script src="{{ url_for('static', filename='js/fechas.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/montos.js') }}"></script>
     <!-- Tom Select: campo con busqueda + dropdown sobre los <select> que ya
          existen. Va en el head por el MISMO motivo que fechas.js: los scripts
          inline de cada vista corren dentro del bloque content, o sea ANTES de
@@ -1038,13 +1039,25 @@
           cloneTable.style.willChange = 'transform';
           cloneTable.style.tableLayout = 'fixed';
           cloneTable.appendChild(thead.cloneNode(true));
+          // El clon es sólo visual y para el mouse: el teclado y los lectores de
+          // pantalla usan el thead real. Sin esto duplica paradas de Tab e ids.
+          wrap.setAttribute('aria-hidden', 'true');
+          cloneTable.querySelectorAll('[id]').forEach(function(el){ el.removeAttribute('id'); });
+          cloneTable.querySelectorAll('a, button, input, select, textarea, [tabindex]').forEach(function(el){
+            el.setAttribute('tabindex', '-1');
+          });
           wrap.appendChild(cloneTable);
           document.body.appendChild(wrap);
 
           function sync(){
             var rect = table.getBoundingClientRect();
-            wrap.style.width = Math.round(rect.width) + 'px';
-            wrap.style.left = Math.round(rect.left) + 'px';
+            // La ventana del clon es el CONTENEDOR, no la tabla: el `left` de la tabla
+            // ya trae restado el scroll horizontal, que update() vuelve a restar con
+            // el translateX. Con la tabla, los titulos se corrian el doble y el clon
+            // tapaba el menu lateral.
+            var caja = (table.closest('.table-responsive') || table).getBoundingClientRect();
+            wrap.style.width = Math.round(caja.width) + 'px';
+            wrap.style.left = Math.round(caja.left) + 'px';
 
             // Importante: el header clonado debe medir el ancho TOTAL de la tabla (incluye columnas fuera de pantalla)
             // para que los anchos de columnas no se reescalen cuando hay scroll horizontal.
@@ -1064,6 +1077,11 @@
             for (var i = 0; i < ths.length && i < cths.length; i++){
               var w = ths[i].getBoundingClientRect().width;
               cths[i].style.width = Math.round(w) + 'px';
+              // Columna oculta en la tabla real por una regla que el clon no recibe
+              // (/status en el telefono la oculta con `#statusResults ...`): ocultarla
+              // tambien aca, o corre todos los titulos que siguen.
+              if (window.getComputedStyle(ths[i]).display === 'none') cths[i].style.setProperty('display', 'none', 'important');
+              else cths[i].style.removeProperty('display');
             }
           }
 
@@ -1107,9 +1125,25 @@
           window.addEventListener('resize', update);
           var resp = table.closest('.table-responsive');
           if (resp) resp.addEventListener('scroll', update, { passive: true });
+          update.descartarSiHuerfano = function(){
+            if (table.isConnected) return false;
+            window.removeEventListener('scroll', update);
+            window.removeEventListener('resize', update);
+            wrap.remove();
+            return true;
+          };
           clones.push(update);
           update();
         }
+
+        /* Para las vistas que reemplazan la TABLA ENTERA por AJAX (/deudas): el
+           clon viejo queda atado a una tabla que ya no está en el documento.
+           Descarta esos clones, con sus listeners, y arma los que falten
+           (setup() saltea las tablas que ya tienen el suyo). */
+        window.rearmarEncabezadosFlotantes = function(){
+          clones = clones.filter(function(update){ return !update.descartarSiHuerfano(); });
+          document.querySelectorAll('table.table-sticky').forEach(function(t){ setup(t); });
+        };
 
         function init(){
           try { applyCssStickyTop(); } catch(e_top0) {}

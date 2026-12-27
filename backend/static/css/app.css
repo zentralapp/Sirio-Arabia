@@ -504,7 +504,7 @@ h1,h2{letter-spacing:.2px}
 
 /* Control responsivo para campos de precio/forma pago en tablas */
 @media (min-width: 768px){
-  .js-price-group{max-width:120px; min-width:120px}
+  .js-price-group{max-width:140px; min-width:140px} /* entra 1.250.000,50 */
   /* Cobranzas controles desktop */
   .js-cob-price-group{max-width:180px; min-width:140px}
   .js-cob-estimado{max-width:160px}

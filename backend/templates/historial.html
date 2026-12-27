@@ -103,8 +103,8 @@
                         </div>
                         <div class="col-12 col-md-4">
                           <label class="form-label">Monto</label>
-                          <input type="text" class="form-control js-currency" data-hidden="montoHid{{ o.id }}" value="{{ o.precio_final or '' }}" autocomplete="off" inputmode="numeric">
-                          <input type="hidden" name="monto" id="montoHid{{ o.id }}" value="{{ o.precio_final or '' }}">
+                          <input type="text" class="form-control js-monto" data-hidden="montoHid{{ o.id }}" data-raw="{{ o.precio_final or '' }}" value="" autocomplete="off" inputmode="decimal">
+                          <input type="hidden" name="monto" id="montoHid{{ o.id }}" value="" disabled>
                         </div>
                       </div>
                       <textarea class="d-none" id="histOrderCopy{{ o.id }}">Pedido #{{ o.id }}
@@ -156,21 +156,7 @@ Descripción: {{ o.descripcion or '' }}</textarea>
     <div class="mobile-cards"></div>
   </div>
 </div>
-<script>
-(function(){
-  function onlyDigits(v){ return (v||'').replace(/\D+/g,''); }
-  function integerPart(v){ if(v==null) return ''; var s=String(v).replace(',', '.'); var p=s.split('.'); return onlyDigits(p[0]); }
-  function fmtThousands(v){ if(!v) return ''; v=v.replace(/^0+(?!$)/,''); return v.replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-  document.querySelectorAll('.js-currency').forEach(function(el){
-    var hid = document.getElementById(el.getAttribute('data-hidden'));
-    var syncRaw = function(){ var raw=integerPart(el.value); if(hid) hid.value=raw; };
-    var syncFormat = function(){ var raw=integerPart(el.value); el.value=fmtThousands(raw); };
-    el.addEventListener('input', syncRaw);
-    el.addEventListener('blur', function(){ syncRaw(); syncFormat(); });
-    syncFormat(); syncRaw();
-  });
-})();
-</script>
+<script>window.Montos.enlazarTodo();</script>
 <script>
 (function(){
   async function copyText(text){

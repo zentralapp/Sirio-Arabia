@@ -102,6 +102,8 @@
 
         cards.appendChild(card);
       });
+      // La celda de monto se copia sin sus eventos ni su valor (static/js/montos.js)
+      if (window.Montos) window.Montos.enlazarTodo(cards);
     } catch(e){ /* noop */ }
   }
 
