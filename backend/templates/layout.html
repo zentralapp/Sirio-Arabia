@@ -1050,8 +1050,13 @@
 
           function sync(){
             var rect = table.getBoundingClientRect();
-            wrap.style.width = Math.round(rect.width) + 'px';
-            wrap.style.left = Math.round(rect.left) + 'px';
+            // La ventana del clon es el CONTENEDOR, no la tabla: el `left` de la tabla
+            // ya trae restado el scroll horizontal, que update() vuelve a restar con
+            // el translateX. Con la tabla, los titulos se corrian el doble y el clon
+            // tapaba el menu lateral.
+            var caja = (table.closest('.table-responsive') || table).getBoundingClientRect();
+            wrap.style.width = Math.round(caja.width) + 'px';
+            wrap.style.left = Math.round(caja.left) + 'px';
 
             // Importante: el header clonado debe medir el ancho TOTAL de la tabla (incluye columnas fuera de pantalla)
             // para que los anchos de columnas no se reescalen cuando hay scroll horizontal.
@@ -1071,6 +1076,11 @@
             for (var i = 0; i < ths.length && i < cths.length; i++){
               var w = ths[i].getBoundingClientRect().width;
               cths[i].style.width = Math.round(w) + 'px';
+              // Columna oculta en la tabla real por una regla que el clon no recibe
+              // (/status en el telefono la oculta con `#statusResults ...`): ocultarla
+              // tambien aca, o corre todos los titulos que siguen.
+              if (window.getComputedStyle(ths[i]).display === 'none') cths[i].style.setProperty('display', 'none', 'important');
+              else cths[i].style.removeProperty('display');
             }
           }
 

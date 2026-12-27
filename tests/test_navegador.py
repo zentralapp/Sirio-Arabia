@@ -37,8 +37,13 @@ def sitio():
                            descripcion="10 cajas")
             db.session.add_all([pedido, LogisticsStatus(order=pedido, fecha_entrega_efectiva=ayer),
                                 Collection(order=pedido, monto=(i * 7 % 25 + 1) * 100)])
+        # Filas de sobra para que las otras pantallas con encabezado flotante scrolleen
+        for i in range(25):
+            db.session.add_all([Client(apellido=f"Otro cliente {i:02}", nombre="Fantasía"),
+                                Company(nombre=f"Otra empresa {i:02}"),
+                                Order(client=cliente, company=marca, deleted_at=ayer)])
         db.session.commit()
-        editado = Order.query.filter_by(company_id=marca.id).first()
+        editado = Order.query.filter_by(company_id=marca.id, deleted_at=None).first()
         ids = {"jefe": jefe.id, "cliente": cliente.id, "marca": marca.id, "sin_marca": sin_marca.id,
                "pedido": editado.id}
 
@@ -179,11 +184,43 @@ class TestEncabezadoFlotante:
         pw.expect(clon).to_have_count(1)
         pw.expect(clon).to_be_visible()
         assert self.flechas(p, self.CLON) == self.flechas(p, "#cobTable")
-        lados = "els => els.map(e => Math.round(e.getBoundingClientRect().left))"
-        reales = p.eval_on_selector_all("#cobTable th", lados)
-        clonados = p.eval_on_selector_all(f"{self.CLON} th", lados)
-        assert len(reales) == len(clonados) == 11
-        assert max(abs(a - b) for a, b in zip(reales, clonados)) <= 3
+        assert self.alineado(p) == 11
+
+    def alineado(self, p):
+        """Cada título clonado sobre su columna y el clon dentro del contenedor. Devuelve las columnas visibles."""
+        m = p.evaluate("""() => {
+          const caja = e => e.getBoundingClientRect();
+          const tabla = document.querySelector('table.table-sticky');
+          const clon = document.querySelector('.sticky-thead-wrap');
+          const clonados = [...clon.querySelectorAll('th')];
+          const c = caja(tabla.closest('.table-responsive')), w = caja(clon);
+          return {
+            visible: getComputedStyle(clon).display !== 'none',
+            columnas: [...tabla.tHead.querySelectorAll('th')].map((th, i) => {
+              const r = caja(th), k = caja(clonados[i]);
+              return [r.width, r.left, k.width, k.left]; }),
+            contenedor: [c.left, c.right], clon: [w.left, w.right],
+          };
+        }""")
+        assert m["visible"]
+        assert m["clon"] == pytest.approx(m["contenedor"], abs=1)
+        for ancho, izq, ancho_clon, izq_clon in m["columnas"]:
+            assert (ancho > 0) == (ancho_clon > 0)
+            if ancho:
+                assert izq_clon == pytest.approx(izq, abs=3)
+        return sum(1 for ancho, *_ in m["columnas"] if ancho)
+
+    def scrollear(self, p, fraccion):
+        p.evaluate("""f => { const r = document.querySelector('table.table-sticky').closest('.table-responsive');
+                              r.scrollLeft = f * (r.scrollWidth - r.clientWidth); }""", fraccion)
+        # El evento scroll se despacha en el próximo cuadro
+        p.evaluate("() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)))")
+
+    def mostrar(self, p):
+        """Baja la página hasta que aparece el encabezado flotante."""
+        p.evaluate("""() => { const t = document.querySelector('table.table-sticky');
+                             window.scrollTo(0, t.getBoundingClientRect().top + window.scrollY + 150); }""")
+        pw.expect(p.locator(self.CLON)).to_be_visible()
 
     def ordenar_desde_el_clon(self, p, clave):
         with p.expect_response(lambda r: "/deudas?" in r.url):
@@ -237,12 +274,46 @@ class TestEncabezadoFlotante:
         # El foco queda en el encabezado real, no en el clon que se descartó
         assert pagina.evaluate("document.activeElement.closest('#cobTable') !== null")
 
-    @pytest.mark.parametrize("ruta", ["/status", "/historial", "/clientes", "/empresas"])
-    def test_las_otras_pantallas_siguen_con_un_clon_por_tabla(self, pagina, ruta):
+    @pytest.mark.parametrize("ancho", [1440, 1280, 390])
+    @pytest.mark.parametrize("ruta", ["/deudas", "/status?status=ENTREGADO", "/historial?per_page=50",
+                                      "/historial/eliminados", "/clientes", "/empresas"])
+    def test_alineado_en_todas_las_pantallas(self, pagina, ruta, ancho):
+        pagina.set_viewport_size({"width": ancho, "height": 600})
         pagina.goto(ruta)
-        tablas = pagina.locator("table.table-sticky").count()
-        assert tablas > 0
-        assert pagina.locator(self.CLON).count() == tablas
+        assert pagina.locator(self.CLON).count() == pagina.locator("table.table-sticky").count() == 1
+        self.mostrar(pagina)
+        for fraccion in (0, 0.5, 1):
+            self.scrollear(pagina, fraccion)
+            assert self.alineado(pagina) >= 5
+            if ancho > 992:  # con menú lateral: el clon no lo tapa
+                assert pagina.evaluate("""() => {
+                    const m = document.querySelector('#appSidebar').getBoundingClientRect();
+                    const y = document.querySelector('.sticky-thead-wrap').getBoundingClientRect().top + 10;
+                    return [m.left + 5, m.right - 5].every(
+                      x => !document.elementFromPoint(x, y)?.closest('.sticky-thead-wrap')); }""")
+
+    @pytest.mark.parametrize("clave", ["dias", "status"])
+    def test_click_con_la_tabla_corrida_ordena_esa_columna(self, pagina, clave):
+        pagina.goto("/deudas")
+        self.mostrar(pagina)
+        self.scrollear(pagina, 1)
+        # Click por coordenadas, sobre la columna REAL: tiene que caer en su título
+        x = pagina.evaluate("""c => { const r = document.querySelector(`#cobTable a[data-sort-key=${c}] span`)
+                                     .getBoundingClientRect(); return r.left + r.width / 2; }""", clave)
+        y = pagina.evaluate(f"document.querySelector('{self.CLON}').getBoundingClientRect().top + 30")
+        with pagina.expect_response(lambda r: f"sort={clave}" in r.url):
+            pagina.mouse.click(x, y)
+        self.comprobar(pagina, clave, "ascending")
+
+    def test_alineado_despues_de_cambiar_el_tamano(self, pagina):
+        pagina.goto("/deudas")
+        self.mostrar(pagina)
+        self.scrollear(pagina, 1)
+        for ancho in (1280, 1024, 1440):
+            pagina.set_viewport_size({"width": ancho, "height": 900})
+            self.mostrar(pagina)
+            self.scrollear(pagina, 0.5)
+            self.alineado(pagina)
 
 
 class TestBorradorSinMarca:
