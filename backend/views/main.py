@@ -565,6 +565,8 @@ def mail_pagos():
 
         .filter(CollectionPayment.kind.in_(["PAYMENT", "CREDIT_NOTE"]))
 
+        .filter(CollectionPayment.voided_at.is_(None))
+
         .options(
 
             selectinload(CollectionPayment.order).selectinload(Order.client),
@@ -5503,6 +5505,8 @@ def comisiones():
         .join(Company, Order.company_id == Company.id)
 
         .filter(CollectionPayment.kind == "PAYMENT")
+
+        .filter(CollectionPayment.voided_at.is_(None))
 
         .options(selectinload(CollectionPayment.order).selectinload(Order.client), selectinload(CollectionPayment.order).selectinload(Order.company))
 
@@ -13926,6 +13930,8 @@ def api_cobranzas_pedidos_pendientes():
                 .filter_by(order_id=o.id)
 
                 .filter(CollectionPayment.kind != "DRAFT")
+
+                .filter(CollectionPayment.voided_at.is_(None))
 
                 .all()
 
