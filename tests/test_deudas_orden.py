@@ -233,6 +233,20 @@ def test_sin_orden_valido_queda_el_de_siempre(jefe, entorno, params):
         assert 'aria-sort="ascending"' not in cuerpo and 'aria-sort="descending"' not in cuerpo
 
 
+def test_sin_acentos_ni_mayusculas_en_cualquier_locale(entorno):
+    """COLLATE "C" reproduce una base con LC_CTYPE C aunque la de prueba no lo sea."""
+    from sqlalchemy import literal, select
+
+    from backend.extensions import db
+    from backend.utils.search import normalize_term, unaccent_lower
+
+    texto = "ÑANDÚ Álvarez ÜBER"
+    with entorno[0].app_context():
+        obtenido = db.session.execute(select(unaccent_lower(literal(texto).collate("C")))).scalar_one()
+        db.session.remove()
+    assert obtenido == normalize_term(texto) == "nandu alvarez uber"
+
+
 def test_direccion_invalida_es_ascendente(jefe):
     assert todas(jefe, sort="monto", direction="desc;--") == todas(jefe, sort="monto", direction="asc")
 
