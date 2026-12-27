@@ -1,0 +1,136 @@
+{#
+  Boton "Ver" de /clientes y /empresas y todo lo que necesita la tabla que
+  despliega. El contenido de la tabla esta en _cobranzas_atrasadas_tabla.html y
+  el comportamiento en static/js/cobranzas-atrasadas.js.
+#}
+{% macro boton_ver(tipo, id, nombre, total, url) %}
+<button type="button" class="btn btn-sm btn-outline-secondary position-relative js-ver-cobranzas"
+        data-panel="cobAtr-{{ tipo }}-{{ id }}" data-url="{{ url }}" data-nombre="{{ nombre }}"
+        aria-expanded="false"
+        style="border-radius: 999px; padding-inline: 0.85rem; font-weight: 500; color:#0f766e; border-color:#0f766e;">
+  Ver
+  <span class="js-ver-total-wrap {{ '' if total > 0 else 'd-none' }}">(<span class="text-danger fw-bold js-ver-total">{{ total }}</span>)</span>
+  <span class="visually-hidden">cobranzas atrasadas de {{ nombre }}</span>
+</button>
+{% endmacro %}
+
+{# acordeon=true: abrir un panel cierra los demas (asi funciona /clientes). #}
+{% macro recursos(acordeon=false) %}
+<style>
+  /* La fila desplegada va DEBAJO de la del cliente/empresa, con colspan. El clip
+     no aporta ancho propio (width:0 + min-width:100%): asi la tabla de adentro
+     nunca reparte de nuevo las columnas de la de afuera, y los botones Ver y
+     "..." no se corren al abrir. */
+  tr.cob-atr-fila-panel > td.cob-atr-celda,
+  body[data-active] .table-mobile-cards .table tr.cob-atr-fila-panel > td.cob-atr-celda { padding: 0 !important; background: #eef5f4; }
+  .cob-atr-clip { width: 0; min-width: 100%; }
+  /* En el celular la tabla de afuera scrollea en horizontal: el panel se queda
+     pegado al ancho visible (lo setea el JS) y scrollea por su cuenta. */
+  .cob-atr-panel { position: sticky; left: 0; padding: .6rem; }
+  .cob-atr-panel .cob-atr-scroll { background: #fff; border: 1px solid #dee2e6; border-radius: .5rem; }
+
+  /* Los ids son para ganarles a las reglas #clientes-table td / #empresas-table td,
+     que si no tambien le pegan a esta tabla. */
+  :is(#clientes-table, #empresas-table) .cob-atr-table { min-width: 860px !important; }
+  /* .table-sticky es de la tabla de afuera y tambien alcanza a este thead. */
+  :is(#clientes-table, #empresas-table) .cob-atr-table thead th { position: static !important; white-space: nowrap !important; }
+  :is(#clientes-table, #empresas-table) .cob-atr-table :is(th, td) {
+    min-width: 0; vertical-align: middle; padding: .45rem .6rem; overflow-wrap: break-word; word-break: normal;
+  }
+  :is(#clientes-table, #empresas-table) .cob-atr-table .cob-atr-nombre { min-width: 130px; }
+  /* Input + boton + padding, explicito: con width:1% o auto WebKit calcula de menos
+     un flex dentro de una celda y el badge de "Días" taparia el boton. */
+  :is(#clientes-table, #empresas-table) .cob-atr-table .cob-atr-venc { min-width: 185px; }
+  :is(#clientes-table, #empresas-table) .cob-atr-table .cob-atr-cobro { min-width: 132px; }
+  :is(#clientes-table, #empresas-table) .cob-atr-table .cob-atr-acciones { width: 1%; white-space: nowrap; }
+  /* Etiqueta de la vista en tarjetas (layout.html), que aca repetiria el titulo. */
+  .table-mobile-cards .cob-atr-table th::before { content: none !important; }
+  .cob-atr-table .badge { white-space: nowrap; }
+  .cob-atr-venc-wrap, .cob-atr-acciones-wrap { display: flex; align-items: center; gap: .3rem; flex-wrap: nowrap; }
+  .cob-atr-acciones-wrap { justify-content: flex-end; }
+  /* En el flex manda el basis: app.css pone width:100% !important en el celular. */
+  .cob-atr-table .form-control { flex: 0 0 112px; width: 112px; min-width: 112px; }
+  .cob-atr-calculado { font-size: .75rem; color: #6c757d; margin-top: .1rem; }
+  .js-atr-fila[aria-busy="true"] { opacity: .6; }
+  .flatpickr-calendar.open { z-index: 3050; }
+  #cobAtrEditar .flatpickr-wrapper { display: block; }
+  @media (max-width: 767.98px) {
+    .cob-atr-panel { padding: .4rem; }
+    .cob-atr-table .btn { min-width: 40px; min-height: 40px !important; }
+    .cob-atr-table .dropdown > .btn { min-width: 44px; }
+  }
+</style>
+
+<div class="modal fade" id="cobAtrConfirmar" tabindex="-1" aria-labelledby="cobAtrConfirmarTitulo" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-success text-white">
+        <h5 class="modal-title" id="cobAtrConfirmarTitulo">Confirmar cobro</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+      </div>
+      <div class="modal-body text-center">
+        ¿Confirmas marcar este pedido como COBRADO?
+        <div class="fw-semibold mt-2 js-atr-quien"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+        <button type="button" class="btn btn-success js-atr-confirmar">Confirmar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="cobAtrEditar" tabindex="-1" aria-labelledby="cobAtrEditarTitulo" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form novalidate>
+        <div class="modal-header">
+          <h5 class="modal-title" id="cobAtrEditarTitulo">Editar cobranza</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="fw-semibold mb-3 js-atr-quien"></div>
+          <div class="mb-3">
+            <label class="form-label" for="cobAtrEntrega">Entrega efectiva</label>
+            <input type="text" class="form-control js-atr-fecha-modal" id="cobAtrEntrega" name="fecha_entrega_efectiva" placeholder="DD/MM/AAAA" autocomplete="off">
+            <div class="form-text">Si la cambiás, el vencimiento se recalcula con el plazo de pago.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="cobAtrMonto">Monto</label>
+            <div class="input-group">
+              <span class="input-group-text">$</span>
+              <input type="text" class="form-control" id="cobAtrMonto" name="monto" inputmode="decimal" autocomplete="off" placeholder="0,00">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="cobAtrForma">Forma de pago</label>
+            <select class="form-select" id="cobAtrForma" name="forma_pago">
+              <option value="">-</option>
+              <option value="EFECTIVO">Efectivo</option>
+              <option value="TRANSFERENCIA">Transferencia</option>
+              <option value="E-CHEQ">E-CHEQ</option>
+              <option value="CHEQUE_TERCEROS">Cheque terceros</option>
+              <option value="CHEQUE_PROPIO">Cheque propio</option>
+              <option value="CHEQUE">Cheque (genérico)</option>
+              <option value="VARIAS">Varias</option>
+              <option value="NO_SE_SABE">No se sabe</option>
+            </select>
+          </div>
+          <div class="alert alert-danger py-2 mb-0 d-none js-atr-error" role="alert"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/cobranzas-atrasadas.js') }}"
+        data-acordeon="{{ '1' if acordeon else '0' }}"
+        data-url-visto="{{ url_for('main.clientes_alertas_visto') }}"
+        data-url-posponer="{{ url_for('main.clientes_alertas_snooze') }}"
+        data-flatpickr-js="{{ url_for('static', filename='vendor/flatpickr/4.6.13/flatpickr.min.js') }}"
+        data-flatpickr-css="{{ url_for('static', filename='vendor/flatpickr/4.6.13/flatpickr.min.css') }}"></script>
+{% endmacro %}

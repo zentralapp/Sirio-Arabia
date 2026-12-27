@@ -333,6 +333,12 @@ def _endpoint_to_module(endpoint: str) -> str:
 
         "empresas_productos_view": "empresas",
 
+        # Tabla que despliega el boton "Ver" de cada fila: un endpoint por
+        # pantalla para que cada uno herede el permiso de la suya.
+        "clientes_cobranzas_atrasadas": "clientes",
+
+        "empresas_cobranzas_atrasadas": "empresas",
+
         "pedidos": "pedidos",
 
         "pedido_nuevo": "pedidos",
@@ -1964,7 +1970,15 @@ def _compute_alerts_for_all_clients(
 
     include_inactivity_alerts: bool = False,
 
+    client_id: Optional[int] = None,
+
+    company_id: Optional[int] = None,
+
 ):
+
+    # client_id / company_id acotan SOLO las cobranzas atrasadas. Los usa la tabla
+    # del boton "Ver": pasa por aca para que el filtro (y por lo tanto el numero
+    # del boton) sea el mismo que el del listado, no una copia.
 
     # Alertas activas = entregas vencidas + cobranzas vencidas.
 
@@ -2208,6 +2222,16 @@ def _compute_alerts_for_all_clients(
 
             Collection.query
 
+            .options(
+
+                joinedload(Collection.order).joinedload(Order.client),
+
+                joinedload(Collection.order).joinedload(Order.company),
+
+                joinedload(Collection.order).joinedload(Order.logistics),
+
+            )
+
             .join(Order, Collection.order_id == Order.id)
 
             .outerjoin(LogisticsStatus, LogisticsStatus.order_id == Order.id)
@@ -2233,6 +2257,14 @@ def _compute_alerts_for_all_clients(
             if uid is not None:
 
                 q_cob = q_cob.filter(Order.owner_user_id == uid)
+
+        if client_id is not None:
+
+            q_cob = q_cob.filter(Order.client_id == int(client_id))
+
+        if company_id is not None:
+
+            q_cob = q_cob.filter(Order.company_id == int(company_id))
 
         for coll in q_cob.all():
 
@@ -2387,6 +2419,8 @@ def _compute_alerts_for_all_clients(
                 "message": "Cobranza atrasada",
 
                 "severity": "warning",
+
+                "company_id": int(o.company_id),
 
                 "company": comp_name,
 
@@ -4416,6 +4450,103 @@ def index():
 
 
 
+def _contar_alertas_por(alertas, campo: str) -> dict:
+    """{id: cantidad de alertas}, con `campo` = "client_id" o "company_id"."""
+    conteos = {}
+    for a in alertas or []:
+        clave = a.get(campo)
+        if clave:
+            conteos[int(clave)] = conteos.get(int(clave), 0) + 1
+    return conteos
+
+
+def _pedidos_con_cobro_parcial(order_ids) -> set:
+    """Pedidos con badge PARCIAL, con el mismo criterio que /deudas: tienen algun
+    pago vigente (ni borrador ni anulado) o un borrador de cobranza."""
+    if not order_ids:
+        return set()
+    pagos = (
+        db.session.query(CollectionPayment.order_id)
+        .filter(CollectionPayment.order_id.in_(order_ids))
+        .filter(CollectionPayment.kind != "DRAFT")
+        .filter(CollectionPayment.voided_at.is_(None))
+    )
+    borradores = (
+        db.session.query(CollectionDraft.order_id)
+        .filter(CollectionDraft.order_id.in_(order_ids))
+    )
+    return {int(oid) for (oid,) in pagos.union(borradores).all()}
+
+
+def _tabla_cobranzas_atrasadas(modulo: str, client_id=None, company_id=None):
+    """JSON {ok, count, html} con la tabla que despliega el boton "Ver".
+
+    QUE filas van lo decide _compute_alerts_for_all_clients, igual que el numero
+    del boton: atrasadas, sin saldar, no vistas ni pospuestas, y solo las del
+    vendedor si no hay acceso global.
+    """
+    # El permiso se chequea aca ademas de en enforce_module_permissions: ese hook
+    # envuelve su abort(403) en un `except Exception` que se lo traga.
+    if not _can_view_module(modulo):
+        abort(403)
+    if not _has_global_access() and _effective_user_id() is None:
+        abort(403)
+
+    alertas = _compute_alerts_for_all_clients(
+        datetime.utcnow(), client_id=client_id, company_id=company_id
+    )
+    order_ids = [a["order_id"] for a in alertas]
+    cobranzas = []
+    if order_ids:
+        cobranzas = (
+            Collection.query
+            .options(
+                joinedload(Collection.order).joinedload(Order.client),
+                joinedload(Collection.order).joinedload(Order.company),
+                joinedload(Collection.order).joinedload(Order.logistics),
+            )
+            .filter(Collection.order_id.in_(order_ids))
+            .all()
+        )
+    parciales = _pedidos_con_cobro_parcial(order_ids)
+    hoy = hoy_negocio()
+    filas = []
+    for coll in cobranzas:
+        vencimiento = coll.vencimiento_efectivo
+        filas.append({
+            "coll": coll,
+            "order": coll.order,
+            "vencimiento": vencimiento,
+            "vencimiento_calculado": coll.fecha_pago_estimada is None,
+            "dias_atraso": (hoy - vencimiento.date()).days if vencimiento else None,
+            "estado": estado_cobranza_de(coll, hoy),
+            "parcial": coll.order_id in parciales,
+        })
+    # Lo mas atrasado arriba; el id desempata para que el orden sea estable.
+    filas.sort(key=lambda f: (-(f["dias_atraso"] or 0), f["order"].id))
+
+    # Sin render_template a proposito: correria los context processors, y el de la
+    # campana vuelve a calcular las alertas de TODOS los clientes.
+    plantilla = current_app.jinja_env.get_template("_cobranzas_atrasadas_tabla.html")
+    resp = jsonify({"ok": True, "count": len(filas), "html": plantilla.render(filas=filas)})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@bp.get("/clientes/<int:client_id>/cobranzas_atrasadas")
+def clientes_cobranzas_atrasadas(client_id: int):
+    _require_owner(Client.query.get_or_404(client_id))
+    return _tabla_cobranzas_atrasadas("clientes", client_id=client_id)
+
+
+@bp.get("/empresas/<int:company_id>/cobranzas_atrasadas")
+def empresas_cobranzas_atrasadas(company_id: int):
+    # Las empresas son compartidas entre vendedores: lo que se acota por dueño son
+    # las cobranzas, adentro de _compute_alerts_for_all_clients.
+    Company.query.get_or_404(company_id)
+    return _tabla_cobranzas_atrasadas("empresas", company_id=company_id)
+
+
 @bp.get("/clientes")
 
 def clientes():
@@ -4579,7 +4710,9 @@ def clientes():
 
 
 
-    alerts_by_client = {}
+    # Solo los conteos: el detalle lo pide el boton "Ver" al abrirse
+    # (clientes_cobranzas_atrasadas), con este mismo filtro.
+    alert_counts = {}
 
     total_active_alerts = 0
 
@@ -4591,209 +4724,9 @@ def clientes():
 
             active_alerts = _compute_alerts_for_all_clients(datetime.utcnow()) or []
 
-        total_active_alerts = int(len(active_alerts) or 0)
+        total_active_alerts = len(active_alerts)
 
-        order_ids = sorted({int(a.get("order_id")) for a in active_alerts if a and a.get("order_id")})
-
-        orders = []
-
-        if order_ids:
-
-            oq = (
-
-                Order.query
-
-                .options(
-
-                    selectinload(Order.logistics),
-
-                    selectinload(Order.collection),
-
-                    selectinload(Order.company),
-
-                )
-
-                .filter(Order.id.in_(order_ids))
-
-            )
-
-            if not _has_global_access():
-
-                uid = _effective_user_id()
-
-                if uid is not None:
-
-                    oq = oq.filter(or_(Order.owner_user_id == uid, Order.owner_user_id.is_(None)))
-
-            orders = oq.all()
-
-        order_map = {int(o.id): o for o in (orders or []) if o and o.id}
-
-
-
-        for a in active_alerts:
-
-            if not a:
-
-                continue
-
-            try:
-
-                cid = int(a.get("client_id") or 0)
-
-            except Exception:
-
-                cid = 0
-
-            if not cid:
-
-                continue
-
-            try:
-
-                oid = int(a.get("order_id") or 0)
-
-            except Exception:
-
-                oid = 0
-
-            state_kind = (a.get("kind") or "").strip().upper()
-
-            ui_kind = ""
-
-            if state_kind == "COBRANZA_ATRASADA":
-
-                ui_kind = "COBRANZA"
-
-            elif state_kind == "ENTREGA_ATRASADA":
-
-                ui_kind = "MERCADERIA"
-
-            else:
-
-                ui_kind = state_kind
-
-
-
-            o = order_map.get(oid) if oid else None
-
-            coll = getattr(o, "collection", None) if o else None
-
-            lg = getattr(o, "logistics", None) if o else None
-
-            company_name = None
-
-            try:
-
-                company_name = (getattr(getattr(o, "company", None), "nombre", None) if o else None) or (a.get("company") or None)
-
-            except Exception:
-
-                company_name = (a.get("company") or None)
-
-
-
-            item = {
-
-                "client_id": cid,
-
-                "client_name": a.get("client_name"),
-
-                "order_id": oid,
-
-                "kind": ui_kind,
-
-                "state_kind": state_kind,
-
-                "message": a.get("message"),
-
-                "severity": a.get("severity"),
-
-                "company": company_name,
-
-            }
-
-            if ui_kind == "COBRANZA":
-
-                try:
-
-                    item["cob_entrega_efectiva"] = (coll.fecha_entrega_efectiva.date().isoformat() if coll and coll.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["cob_entrega_efectiva"] = ""
-
-                try:
-
-                    item["cob_monto"] = (str(coll.monto) if coll and coll.monto is not None else "")
-
-                except Exception:
-
-                    item["cob_monto"] = ""
-
-                try:
-
-                    item["cob_forma_pago"] = ((coll.forma_pago.value if coll and coll.forma_pago else "") or "")
-
-                except Exception:
-
-                    item["cob_forma_pago"] = ""
-
-                try:
-
-                    item["cob_pago_estimado"] = (coll.fecha_pago_estimada.date().isoformat() if coll and coll.fecha_pago_estimada else "")
-
-                except Exception:
-
-                    item["cob_pago_estimado"] = ""
-
-                try:
-
-                    item["cob_cobro_efectivo"] = (coll.fecha_cobro_efectiva.date().isoformat() if coll and coll.fecha_cobro_efectiva else "")
-
-                except Exception:
-
-                    item["cob_cobro_efectivo"] = ""
-
-            elif ui_kind == "MERCADERIA":
-
-                item["st_has_logistics"] = bool(lg is not None)
-
-                try:
-
-                    item["st_fecha_compra"] = (lg.fecha_compra.date().isoformat() if lg and lg.fecha_compra else "")
-
-                except Exception:
-
-                    item["st_fecha_compra"] = ""
-
-                try:
-
-                    item["st_entrega_estimada"] = (lg.fecha_entrega_estimada.date().isoformat() if lg and lg.fecha_entrega_estimada else "")
-
-                except Exception:
-
-                    item["st_entrega_estimada"] = ""
-
-                try:
-
-                    item["st_entrega_efectiva"] = (lg.fecha_entrega_efectiva.date().isoformat() if lg and lg.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["st_entrega_efectiva"] = ""
-
-                try:
-
-                    item["st_precio"] = (str(lg.precio) if lg and lg.precio is not None else "")
-
-                except Exception:
-
-                    item["st_precio"] = ""
-
-
-
-            alerts_by_client.setdefault(cid, []).append(item)
+        alert_counts = _contar_alertas_por(active_alerts, "client_id")
 
     except Exception:
 
@@ -4819,7 +4752,7 @@ def clientes():
 
         companies=companies,
 
-        alerts_by_client=alerts_by_client,
+        alert_counts=alert_counts,
 
         total_active_alerts=total_active_alerts,
 
@@ -9565,225 +9498,19 @@ def empresas():
 
 
 
-    alerts_by_company = {}
+    # Solo los conteos: el detalle lo pide el boton "Ver" al abrirse
+    # (empresas_cobranzas_atrasadas), con este mismo filtro.
+    alert_counts = {}
 
     total_active_alerts = 0
 
     try:
 
-        now_dt = datetime.utcnow()
+        active_alerts = _compute_alerts_for_all_clients(datetime.utcnow()) or []
 
-        active_alerts = _compute_alerts_for_all_clients(now_dt) or []
+        total_active_alerts = len(active_alerts)
 
-        total_active_alerts = int(len(active_alerts) or 0)
-
-        order_ids = sorted({int(a.get("order_id")) for a in active_alerts if a and a.get("order_id")})
-
-        orders = []
-
-        if order_ids:
-
-            oq = (
-
-                Order.query
-
-                .options(
-
-                    selectinload(Order.logistics),
-
-                    selectinload(Order.collection),
-
-                    selectinload(Order.company),
-
-                )
-
-                .filter(Order.id.in_(order_ids))
-
-            )
-
-            if not _has_global_access():
-
-                uid = _effective_user_id()
-
-                if uid is not None:
-
-                    oq = oq.filter(or_(Order.owner_user_id == uid, Order.owner_user_id.is_(None)))
-
-            orders = oq.all()
-
-        order_map = {int(o.id): o for o in (orders or []) if o and o.id}
-
-
-
-        for a in active_alerts:
-
-            if not a:
-
-                continue
-
-            try:
-
-                oid = int(a.get("order_id") or 0)
-
-            except Exception:
-
-                oid = 0
-
-            o = order_map.get(oid) if oid else None
-
-            if not o:
-
-                continue
-
-            try:
-
-                coid = int(getattr(o, "company_id", None) or 0)
-
-            except Exception:
-
-                coid = 0
-
-            if not coid:
-
-                continue
-
-
-
-            state_kind = (a.get("kind") or "").strip().upper()
-
-            ui_kind = ""
-
-            if state_kind == "COBRANZA_ATRASADA":
-
-                ui_kind = "COBRANZA"
-
-            elif state_kind == "ENTREGA_ATRASADA":
-
-                ui_kind = "MERCADERIA"
-
-            else:
-
-                ui_kind = state_kind
-
-
-
-            coll = getattr(o, "collection", None)
-
-            lg = getattr(o, "logistics", None)
-
-            company_name = None
-
-            try:
-
-                company_name = (getattr(getattr(o, "company", None), "nombre", None) if o else None) or (a.get("company") or None)
-
-            except Exception:
-
-                company_name = (a.get("company") or None)
-
-
-
-            item = {
-
-                "client_id": a.get("client_id"),
-
-                "client_name": a.get("client_name"),
-
-                "order_id": oid,
-
-                "kind": ui_kind,
-
-                "state_kind": state_kind,
-
-                "message": a.get("message"),
-
-                "severity": a.get("severity"),
-
-                "company": company_name,
-
-            }
-
-            if ui_kind == "COBRANZA":
-
-                try:
-
-                    item["cob_entrega_efectiva"] = (coll.fecha_entrega_efectiva.date().isoformat() if coll and coll.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["cob_entrega_efectiva"] = ""
-
-                try:
-
-                    item["cob_monto"] = (str(coll.monto) if coll and coll.monto is not None else "")
-
-                except Exception:
-
-                    item["cob_monto"] = ""
-
-                try:
-
-                    item["cob_forma_pago"] = ((coll.forma_pago.value if coll and coll.forma_pago else "") or "")
-
-                except Exception:
-
-                    item["cob_forma_pago"] = ""
-
-                try:
-
-                    item["cob_pago_estimado"] = (coll.fecha_pago_estimada.date().isoformat() if coll and coll.fecha_pago_estimada else "")
-
-                except Exception:
-
-                    item["cob_pago_estimado"] = ""
-
-                try:
-
-                    item["cob_cobro_efectivo"] = (coll.fecha_cobro_efectiva.date().isoformat() if coll and coll.fecha_cobro_efectiva else "")
-
-                except Exception:
-
-                    item["cob_cobro_efectivo"] = ""
-
-            elif ui_kind == "MERCADERIA":
-
-                item["st_has_logistics"] = bool(lg is not None)
-
-                try:
-
-                    item["st_fecha_compra"] = (lg.fecha_compra.date().isoformat() if lg and lg.fecha_compra else "")
-
-                except Exception:
-
-                    item["st_fecha_compra"] = ""
-
-                try:
-
-                    item["st_entrega_estimada"] = (lg.fecha_entrega_estimada.date().isoformat() if lg and lg.fecha_entrega_estimada else "")
-
-                except Exception:
-
-                    item["st_entrega_estimada"] = ""
-
-                try:
-
-                    item["st_entrega_efectiva"] = (lg.fecha_entrega_efectiva.date().isoformat() if lg and lg.fecha_entrega_efectiva else "")
-
-                except Exception:
-
-                    item["st_entrega_efectiva"] = ""
-
-                try:
-
-                    item["st_precio"] = (str(lg.precio) if lg and lg.precio is not None else "")
-
-                except Exception:
-
-                    item["st_precio"] = ""
-
-
-
-            alerts_by_company.setdefault(coid, []).append(item)
+        alert_counts = _contar_alertas_por(active_alerts, "company_id")
 
     except Exception:
 
@@ -9811,7 +9538,7 @@ def empresas():
 
         q=q,
 
-        alerts_by_company=alerts_by_company,
+        alert_counts=alert_counts,
 
         total_active_alerts=total_active_alerts,
 
