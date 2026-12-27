@@ -1,4 +1,4 @@
-"""Borrador de /pedidos en un Chromium real (headless).
+"""Orden de /deudas y borrador de /pedidos en un Chromium real (headless).
 
 Necesita `pip install playwright` + `playwright install chromium` y la base
 descartable de tests/base_descartable.py; si falta algo, se saltea. No sale a
@@ -90,6 +90,77 @@ def pagina(sitio, navegador):
     yield p
     ctx.close()
     assert errores == []
+
+
+def montos(p):
+    return p.eval_on_selector_all("#cob-tbody .js-cob-monto", "els => els.map(e => +e.dataset.raw)")
+
+
+def ordenar(p, clave, tecla=None):
+    link = p.locator(f'#cobTable a.cob-sort-link[data-sort-key="{clave}"]')
+    with p.expect_response(lambda r: "/deudas?" in r.url):
+        link.press(tecla) if tecla else link.click()
+
+
+def espera_aria(p, clave, valor):
+    pw.expect(p.locator(f'#cobTable th:has(a[data-sort-key="{clave}"])')).to_have_attribute("aria-sort", valor)
+
+
+CIEN = [n * 100 for n in range(1, 26)]
+
+
+class TestDeudas:
+    def test_click_antes_y_despues_de_un_filtro_ajax(self, pagina):
+        pagina.goto("/deudas")
+        ordenar(pagina, "monto")
+        espera_aria(pagina, "monto", "ascending")
+        assert montos(pagina) == CIEN[:20]
+
+        with pagina.expect_response(lambda r: "client_q=cliente" in r.url):
+            pagina.fill("#cobClientQ", "cliente")
+        espera_aria(pagina, "monto", "ascending")  # el orden sobrevive al filtro
+
+        ordenar(pagina, "monto")
+        espera_aria(pagina, "monto", "descending")
+        assert montos(pagina) == CIEN[::-1][:20]
+        qs = parse_qs(urlsplit(pagina.url).query)
+        assert (qs["client_q"], qs["sort"], qs["direction"], qs["page"]) == (["cliente"], ["monto"], ["desc"], ["1"])
+
+        pagina.click("#cobPagination a:has-text('Siguiente')")
+        pagina.wait_for_url("**page=2**")
+        assert montos(pagina) == CIEN[::-1][20:]
+        ordenar(pagina, "cliente")
+        espera_aria(pagina, "cliente", "ascending")
+        assert len(montos(pagina)) == 20  # volvió a la página 1
+
+    def test_teclado_y_foco(self, pagina):
+        pagina.goto("/deudas")
+        ordenar(pagina, "dias", "Enter")
+        espera_aria(pagina, "dias", "ascending")
+        assert pagina.evaluate("document.activeElement.dataset.sortKey") == "dias"
+        with pagina.expect_response(lambda r: "direction=desc" in r.url):
+            pagina.keyboard.press("Enter")
+        espera_aria(pagina, "dias", "descending")
+
+    def test_conserva_el_scroll_horizontal(self, pagina):
+        pagina.goto("/deudas")
+        ordenar(pagina, "status")  # queda fuera de pantalla: el click scrollea la tabla
+        espera_aria(pagina, "status", "ascending")
+        assert pagina.evaluate("document.querySelector('#cobResults .table-responsive').scrollLeft") > 0
+
+    def test_orden_guardado_y_limpiar_filtros(self, pagina):
+        pagina.goto("/deudas")
+        ordenar(pagina, "monto")
+        espera_aria(pagina, "monto", "ascending")
+        pagina.goto("/pedidos")
+        pagina.goto("/deudas")  # sin querystring: se restaura la de localStorage
+        pagina.wait_for_url("**sort=monto**")
+        espera_aria(pagina, "monto", "ascending")
+        assert montos(pagina) == CIEN[:20]
+
+        with pagina.expect_response(lambda r: "/deudas?" in r.url):
+            pagina.click("#cobBtnClearAll")
+        espera_aria(pagina, "monto", "none")
 
 
 class TestBorradorSinMarca:
