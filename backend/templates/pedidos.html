@@ -964,6 +964,8 @@
           opt.value = e.id;
           // "Razón social (Marca)"; el server ya viene ordenado por razón social
           opt.textContent = e.display_label || e.label;
+          // Sólo la razón social, sin marca: es lo que va en la Vista previa / borrador / mail
+          opt.setAttribute('data-razon', e.label || '');
           opt.setAttribute('data-mail', e.mail_pedido || '');
           opt.setAttribute('data-mail-pago', e.mail_pago || '');
           opt.setAttribute('data-pedido-std', e.pedido_estandar_recomendado || '');
@@ -1333,7 +1335,8 @@
       const empresaOpt = empresaSel.options[empresaSel.selectedIndex];
       const clienteOpt = clienteSel.options[clienteSel.selectedIndex];
       const clienteText = clienteOpt?.getAttribute('data-razon') || clienteOpt?.text || '';
-      const empresaText = empresaOpt?.text || '';
+      // La marca se ve en el selector pero no va en el resumen del pedido (pedido del cliente)
+      const empresaText = empresaOpt?.getAttribute('data-razon') || empresaOpt?.text || '';
       const branchOpt2 = branchSel?.options[branchSel.selectedIndex];
       let title = `Pedido ${clienteText} - ${empresaText}`;
       if (branchSel && branchSel.value && branchOpt2) { title += ` / Sucursal: ${branchOpt2.text}`; }

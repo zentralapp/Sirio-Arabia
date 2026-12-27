@@ -1,0 +1,145 @@
+"""Borrador de /pedidos en un Chromium real (headless).
+
+Necesita `pip install playwright` + `playwright install chromium` y la base
+descartable de tests/base_descartable.py; si falta algo, se saltea. No sale a
+internet: cualquier pedido fuera del server local se aborta.
+"""
+import threading
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from werkzeug.serving import make_server
+
+from tests.base_descartable import cliente_logueado, crear_app, vaciar
+
+pw = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.fixture(scope="module")
+def sitio():
+    """Server local con datos de prueba. Devuelve (url, cookie de sesión, ids)."""
+    app, db = crear_app()
+    from backend.models import (AppUser, Client, ClientCompanyLink, Collection, Company, LogisticsStatus, Order)
+
+    ayer = datetime.now() - timedelta(days=1)
+    with app.app_context():
+        vaciar(db)
+        jefe = AppUser(username="JEFE", password_hash="x", is_admin=True)
+        cliente = Client(apellido="Cliente SA", nombre="Fantasía")
+        marca = Company(nombre="Razón Uno SRL", marca="MarcaUno")
+        sin_marca = Company(nombre="Razón Dos SRL")
+        db.session.add_all([jefe, cliente, marca, sin_marca])
+        db.session.flush()
+        db.session.add_all([ClientCompanyLink(client=cliente, company=c) for c in (marca, sin_marca)])
+        for i in range(25):
+            pedido = Order(client=cliente, company=marca if i % 2 else sin_marca, tipo_comprobante="FACTURA",
+                           descripcion="10 cajas")
+            db.session.add_all([pedido, LogisticsStatus(order=pedido, fecha_entrega_efectiva=ayer),
+                                Collection(order=pedido, monto=(i * 7 % 25 + 1) * 100)])
+        db.session.commit()
+        editado = Order.query.filter_by(company_id=marca.id).first()
+        ids = {"jefe": jefe.id, "cliente": cliente.id, "marca": marca.id, "sin_marca": sin_marca.id,
+               "pedido": editado.id}
+
+    http = cliente_logueado(app, ids["jefe"])
+    cookie = http.get_cookie("session").value
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    hilo = threading.Thread(target=server.serve_forever, daemon=True)
+    hilo.start()
+    yield f"http://127.0.0.1:{server.server_port}", cookie, ids
+    server.shutdown()
+    hilo.join()
+    server.server_close()
+    with app.app_context():
+        vaciar(db)
+        db.session.remove()
+        db.engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def navegador():
+    with pw.sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except pw.Error as exc:
+            pytest.skip(f"sin chromium: {exc.message.splitlines()[0]}")
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def pagina(sitio, navegador):
+    url, cookie, _ = sitio
+    ctx = navegador.new_context(viewport={"width": 1440, "height": 900}, base_url=url)
+    ctx.add_cookies([{"name": "session", "value": cookie, "url": url}])
+    ctx.route(lambda u: not u.startswith(url), lambda r: r.abort())
+    # Nunca abrir Gmail: guardar la URL. Y registrar lo que se copia.
+    ctx.add_init_script("""
+        window.__abiertas = []; window.__copiado = [];
+        window.open = (u) => { window.__abiertas.push(u); return null; };
+        document.addEventListener('copy', () => {
+          const a = document.activeElement; window.__copiado.push(a && a.value);
+        });
+        Object.defineProperty(navigator, 'clipboard', { value: {
+          writeText: async (t) => { window.__copiado.push(t); } } });
+    """)
+    p = ctx.new_page()
+    errores = []
+    p.on("pageerror", lambda e: errores.append(str(e)))
+    yield p
+    ctx.close()
+    assert errores == []
+
+
+class TestBorradorSinMarca:
+    def elegir(self, p, cliente, empresa):
+        """Elige por código: Tom Select tapa los <select> nativos."""
+        p.evaluate("""v => { const s = document.getElementById('pedido_cliente');
+                             s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); }""", str(cliente))
+        p.wait_for_function("document.querySelectorAll('#pedido_empresa option').length === 3")
+        p.evaluate("""v => { const s = document.getElementById('pedido_empresa');
+                             s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); }""", str(empresa))
+
+    def test_vista_previa_copia_y_mail(self, pagina, sitio):
+        ids = sitio[2]
+        pagina.goto("/pedidos")
+        self.elegir(pagina, ids["cliente"], ids["marca"])
+        assert pagina.evaluate("document.getElementById('pedido_empresa').selectedOptions[0].text") \
+            == "Razón Uno SRL (MarcaUno)"
+        pagina.fill("#pedido_nota", "Urgente")
+        texto = "Pedido Cliente SA - Razón Uno SRL\n\nUrgente"
+        pw.expect(pagina.locator("#pedido_preview")).to_have_value(texto)
+
+        pagina.click("#copy-preview-btn")
+        assert pagina.evaluate("window.__copiado") == [texto]
+
+        pagina.click("#gmail-draft-btn")
+        assert pagina.evaluate("window.__copiado.at(-1)") == texto
+        qs = parse_qs(urlsplit(pagina.evaluate("window.__abiertas[0]")).query)
+        assert qs["su"] == ["Pedido Cliente SA - Razón Uno SRL"]
+        assert qs["body"][0].replace("\r\n", "\n") == texto
+
+    def test_empresa_sin_marca(self, pagina, sitio):
+        ids = sitio[2]
+        pagina.goto("/pedidos")
+        self.elegir(pagina, ids["cliente"], ids["sin_marca"])
+        pw.expect(pagina.locator("#pedido_preview")).to_have_value("Pedido Cliente SA - Razón Dos SRL")
+
+    def test_editar_pedido(self, pagina, sitio):
+        pagina.goto(f"/pedidos?order_id={sitio[2]['pedido']}")
+        pw.expect(pagina.locator("#pedido_preview")).to_have_value(
+            "Pedido Cliente SA - Razón Uno SRL\n\n10 cajas")
+
+    def test_cargar_borrador_pendiente(self, pagina, sitio):
+        ids = sitio[2]
+        r = pagina.request.post("/api/pedidos/drafts", form={
+            "client_id": ids["cliente"], "company_id": ids["marca"], "nota": "Guardado"})
+        assert r.ok
+        pagina.goto("/pedidos")
+        pagina.click("#pending-open-btn")
+        # La lista de Pendientes sigue mostrando la marca
+        fila = pagina.locator("#drafts-tbody tr", has_text="Razón Uno SRL (MarcaUno)")
+        fila.locator("button:has-text('Cargar')").click()
+        pw.expect(pagina.locator("#pedido_preview")).to_have_value(
+            "Pedido Cliente SA - Razón Uno SRL\n\nGuardado")
