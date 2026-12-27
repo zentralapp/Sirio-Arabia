@@ -109,6 +109,17 @@ cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
 el acceso en el momento, sin desplegar: la herramienta pasa a responder con error. No toca las
 tablas de la app. No conviene volver a la versión anterior del servidor: devuelve datos inventados.
 
+## Tamaño de la respuesta
+
+[Claude documenta](https://claude.com/docs/connectors/building) un máximo de unos 150.000 caracteres
+por resultado en claude.ai y Desktop; para Duet no publica un valor propio. El reporte viaja dos
+veces, como texto y como `structuredContent`, porque la especificación de MCP lo recomienda, y la
+documentación no dice si el máximo cuenta una copia o las dos.
+
+Cada deuda ocupa entre 230 y 290 caracteres por copia. El máximo se alcanza con unas 500 a 650
+deudas si cuenta solo el texto, o con unas 250 a 300 si cuentan las dos. Nada se recorta: si la base
+real se acerca, hay que dividir el reporte en partes.
+
 ## Migraciones de la app
 
 PostgreSQL no deja cambiar el tipo ni borrar una columna que usa una vista, y la app no arranca si

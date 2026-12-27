@@ -4,12 +4,13 @@ import hmac
 import os
 import sys
 from datetime import datetime
+from typing import Annotated
 
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse
 
@@ -51,7 +52,7 @@ mcp = MCPServer("Reporte del día")
         read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
     ),
 )
-def reporte_del_dia() -> Reporte:
+def reporte_del_dia() -> Annotated[CallToolResult, Reporte]:
     ahora = datetime.now(TZ)
     try:
         reporte = armar_reporte(ahora, *leer(os.environ[VARIABLE_BASE], dia_argentino(ahora)))
@@ -66,7 +67,11 @@ def reporte_del_dia() -> Reporte:
         raise ToolError(ERROR_BASE) from None
     # Esta linea es la prueba de que una ejecucion programada llego al servidor.
     print(f"{reporte.generated_at} tool=reporte_del_dia", flush=True)
-    return reporte
+    # Lo mismo que arma la librería (texto y estructurado), pero con el texto sin sangría.
+    return CallToolResult(
+        content=[TextContent(type="text", text=reporte.model_dump_json())],
+        structured_content=reporte.model_dump(mode="json"),
+    )
 
 
 @mcp.custom_route("/healthz", methods=["GET"])

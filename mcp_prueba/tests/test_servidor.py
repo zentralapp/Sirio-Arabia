@@ -1,6 +1,7 @@
 """Pruebas contra el servidor real, levantado como proceso aparte."""
 
 import asyncio
+import json
 import os
 import secrets
 import subprocess
@@ -190,6 +191,11 @@ def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
 
     assert not resultado.is_error
     datos = resultado.structured_content
+    # Las dos copias traen lo mismo, y la de texto va sin sangría ni saltos de línea.
+    [texto_json] = resultado.content
+    assert json.loads(texto_json.text) == datos
+    assert texto_json.text == json.dumps(datos, ensure_ascii=False, separators=(",", ":"))
+    assert set(herramienta.output_schema["required"]) == set(datos)
     # Las claves de la versión de prueba siguen todas; lo nuevo solo se agrega.
     assert list(datos) == ["aviso", "generated_at", "fecha", "moneda", "vencidas", "vencen_hoy",
                            "clientes_sin_comprar", "clientes_perdidos"]  # fmt: skip
