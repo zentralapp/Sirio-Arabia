@@ -176,3 +176,60 @@ def test_sin_anulados_nada_cambia(mundo):
     assert float(total.replace(".", "").replace(",", ".")) == 1650
     assert [r[0] for r in renglones] == [pedido] * 3
     assert mundo.pendientes() == {pedido: (1700.0, 50.0, 3250.0)}
+
+
+class TestCobradoAlAnular:
+    """Sin importe conocido, anular no puede dar por cobrada la deuda (mismo criterio que al guardar)."""
+
+    COBRADO_EL = datetime(2026, 12, 10)
+
+    @staticmethod
+    def cobro(mundo, order_id):
+        from backend.models import Collection
+
+        with mundo.app.app_context():
+            return Collection.query.filter_by(order_id=order_id).one().fecha_cobro_efectiva
+
+    @pytest.mark.parametrize("monto", [None, 0], ids=["sin-monto", "monto-cero"])
+    @pytest.mark.parametrize("pagos", [
+        [("PAYMENT", 400, 5)],
+        [("PAYMENT", 400, 5), ("PAYMENT", 300, 10)],
+        [("CREDIT_NOTE", 50, 5)],
+        [("PAYMENT", 400, 5), ("CREDIT_NOTE", 50, 10)],
+    ], ids=["unico-pago", "uno-de-dos", "unica-nc", "pago-y-queda-nc"])
+    def test_sin_importe_sigue_abierta(self, mundo, monto, pagos):
+        pedido, (anulado, *_) = mundo.pedido(monto, pagos)
+        mundo.anular(anulado)
+        assert self.cobro(mundo, pedido) is None
+
+    def test_sin_importe_y_ya_cobrada_queda_cobrada(self, mundo):
+        pedido, (pago,) = mundo.pedido(None, [("PAYMENT", 400, 5)], cobrado=True)
+        mundo.anular(pago)
+        assert self.cobro(mundo, pedido) == self.COBRADO_EL
+
+    @pytest.mark.parametrize("pagos", [
+        [("PAYMENT", 200, 5), ("PAYMENT", 1000, 10)],
+        [("PAYMENT", 200, 5), ("PAYMENT", 900, 10), ("CREDIT_NOTE", 100, 12)],
+    ], ids=["pago", "pago-mas-nc"])
+    def test_lo_que_queda_cubre_el_importe(self, mundo, pagos):
+        pedido, (anulado, *_) = mundo.pedido(1000, pagos, cobrado=True)
+        mundo.anular(anulado)
+        assert self.cobro(mundo, pedido) == self.COBRADO_EL
+
+    @pytest.mark.parametrize("pagos", [
+        [("PAYMENT", 600, 5), ("PAYMENT", 400, 10)],
+        [("CREDIT_NOTE", 100, 5), ("PAYMENT", 900, 10)],
+    ], ids=["pago", "nota-de-credito"])
+    def test_lo_que_queda_no_cubre_el_importe(self, mundo, pagos):
+        pedido, (anulado, *_) = mundo.pedido(1000, pagos, cobrado=True)
+        mundo.anular(anulado)
+        assert self.cobro(mundo, pedido) is None
+
+    @pytest.mark.parametrize("monto, cobrada", [(None, False), (0, False), (1000, False), (400, True)])
+    def test_guardar_un_pago_usa_el_mismo_criterio(self, mundo, monto, cobrada):
+        pedido, _ = mundo.pedido(monto, [])
+        resp = mundo.http.post("/cobranzas/nueva", data={
+            "client_id": mundo.cliente_id, "company_id": mundo.empresa_id, "order_id": pedido,
+            "pm_efectivo_amount": "400", "confirm_overpay": "1"})
+        assert resp.status_code == 302
+        assert (self.cobro(mundo, pedido) is not None) == cobrada
