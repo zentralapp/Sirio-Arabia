@@ -160,6 +160,7 @@ def test_no_arranca_mal_configurado(extra, motivo):
         assert secreto not in r.stderr + r.stdout
 
 
+TOPE_LISTA = 22_000  # caracteres
 CONSULTAS = {
     "buscar_clientes": {"buscar": "razon"},
     "ficha_cliente": {"cliente": "RAZON secreta"},
@@ -245,7 +246,7 @@ def test_cada_consulta_por_un_cliente_real(servidor, una_deuda, nombre):
     datos = resultado.structured_content
     [copia] = resultado.content
     assert json.loads(copia.text) == datos
-    assert set(herramienta.output_schema["required"]) == set(datos)
+    assert herramienta.output_schema is None
     assert datos["aviso"].startswith("Datos reales de la app, solo lectura.")
     texto = log.read_text()
     assert f"{datos['generated_at']} tool={nombre}" in texto
@@ -283,6 +284,24 @@ def test_consulta_sin_base_da_error_y_no_inventa(servidor_sin_base):
     texto = log.read_text()
     assert "tool=listar_deudas error=OperationalError" in texto
     assert CLAVE_FALSA not in texto and "Traceback" not in texto
+
+
+def test_la_lista_de_herramientas_no_engorda(servidor):
+    """Claude puede cargarla entera en cada conversación. Si falla, recortar antes de subir el tope."""
+    herramientas, _ = usar(servidor[0])
+    largos = {h.name: len(h.model_dump_json(by_alias=True, exclude_none=True)) for h in herramientas}
+    assert sum(largos.values()) <= TOPE_LISTA, largos
+    # Recortar no puede costar las aclaraciones que evitan respuestas equivocadas.
+    dice = {h.name: h.description for h in herramientas}
+    assert "casi siempre estimadas" in dice["listar_pedidos"]
+    assert "No hay número de factura" in dice["listar_deudas"]
+    assert all("nunca cero" in dice[nombre] for nombre in CONSULTAS)
+
+
+def test_acepta_null_en_los_opcionales(servidor, una_deuda):
+    """El esquema ya no lo ofrece, pero un cliente puede mandarlo igual."""
+    _, resultado = usar(servidor[0], "listar_deudas", {"cliente": None, "vence_desde": None})
+    assert not resultado.is_error
 
 
 def test_llamada_suelta_sin_initialize(servidor):
