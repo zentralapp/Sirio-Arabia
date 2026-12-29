@@ -202,8 +202,8 @@ def del_mcp(grupo):
 
 
 @pytest.mark.parametrize("semilla", [1, 2, 3])
-def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
-    from backend.services.reporte_diario import datos as app_datos
+def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, reporte_app, semilla):
+    app_datos = reporte_app
     from backend.services.reporte_diario.clasificar import total_saldo
     from backend.services.reporte_diario.regularidad import calcular_regularidad
     from backend.services.reporte_diario.regularidad import ritmo as ritmo_app
@@ -262,8 +262,8 @@ def test_da_lo_mismo_que_el_reporte_real(cluster, sesion, cargar, semilla):
     assert all(vistos[k] > 0 for k in claves), dict(vistos)
 
 
-def test_diferencias_a_proposito_con_la_regularidad_de_la_app(cluster, sesion, cargar):
-    from backend.services.reporte_diario import datos as app_datos
+def test_diferencias_a_proposito_con_la_regularidad_de_la_app(cluster, sesion, cargar, reporte_app):
+    app_datos = reporte_app
 
     lunes = date(2026, 10, 26)
 

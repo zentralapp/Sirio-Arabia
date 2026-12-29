@@ -4,8 +4,11 @@ Nunca usa DATABASE_URL ni variables PG*: crea su propio cluster en un directorio
 puerto y contraseñas al azar, y lo borra al terminar. Antes de escribir comprueba que está
 conectado a ese cluster y no a otro.
 
-El esquema y el cálculo de referencia salen del código de la app en la rama MCP_APP_REF (por
-defecto, feat/reporte-regularidad). No se importa backend.app: migra y escribe al importarse.
+El esquema y las reglas de referencia salen del código de la app en MCP_APP_REF: por defecto HEAD, lo
+último commiteado en esta rama. El PDF del reporte diario todavía no está acá, así que si falta
+backend/services se toman solo esa carpeta y utils/formato.py de MCP_REPORTE_REF (por defecto,
+feat/reporte-regularidad); los modelos y las reglas siguen siendo los de MCP_APP_REF.
+No se importa backend.app: migra y escribe al importarse.
 """
 
 import io
@@ -26,7 +29,8 @@ CARPETA = Path(__file__).parents[1]
 SQL = CARPETA / "sql"
 sys.path.insert(0, str(CARPETA))
 
-APP_REF = os.environ.get("MCP_APP_REF", "feat/reporte-regularidad")
+APP_REF = os.environ.get("MCP_APP_REF", "HEAD")
+REPORTE_REF = os.environ.get("MCP_REPORTE_REF", "feat/reporte-regularidad")
 PG_BIN = os.environ.get("MCP_TEST_PG_BIN", "")  # vacío: el del PATH
 BASE = "mcp_descartable"
 
@@ -128,18 +132,46 @@ def cluster_vacio(tmp_path_factory):
         shutil.rmtree(raiz)
 
 
+def commit(ref: str) -> str:
+    r = subprocess.run(["git", "-C", CARPETA.parent, "rev-parse", "--short", ref + "^{commit}"],
+                       capture_output=True, text=True)  # fmt: skip
+    return r.stdout.strip() or "no está"
+
+
+def pytest_report_header():
+    return (f"app de referencia: {APP_REF} ({commit(APP_REF)}); "
+            f"reporte diario, si falta ahí: {REPORTE_REF} ({commit(REPORTE_REF)})")  # fmt: skip
+
+
+def extraer(destino: Path, ref: str, *rutas: str) -> bool:
+    archivo = subprocess.run(["git", "-C", CARPETA.parent, "archive", ref, *rutas], capture_output=True)
+    if archivo.returncode:
+        return False
+    with tarfile.open(fileobj=io.BytesIO(archivo.stdout)) as tar:
+        tar.extractall(destino, filter="data")
+    return True
+
+
+@pytest.fixture(scope="session")
+def reporte_app(app):
+    """El cálculo del reporte diario de la app; se saltea si no está en ninguna de las dos ramas."""
+    import backend
+
+    if not (Path(backend.__file__).parent / "services" / "reporte_diario").exists():
+        pytest.skip(f"el reporte diario no está en {APP_REF} ni en {REPORTE_REF}")
+    from backend.services.reporte_diario import datos
+
+    return datos
+
+
 @pytest.fixture(scope="session")
 def app(cluster_vacio, tmp_path_factory):
     """App Flask mínima con los modelos reales y el esquema que sale de ellos."""
-    archivo = subprocess.run(
-        ["git", "-C", CARPETA.parent, "archive", APP_REF, "backend", "migrations"],
-        capture_output=True,
-    )
-    if archivo.returncode:
-        pytest.skip(f"no está la rama {APP_REF} (MCP_APP_REF): sin ella no hay esquema real")
     codigo = tmp_path_factory.mktemp("app")
-    with tarfile.open(fileobj=io.BytesIO(archivo.stdout)) as tar:
-        tar.extractall(codigo, filter="data")
+    if not extraer(codigo, APP_REF, "backend", "migrations"):
+        pytest.skip(f"no está {APP_REF} (MCP_APP_REF): sin eso no hay esquema real")
+    if not (codigo / "backend" / "services").exists():
+        extraer(codigo, REPORTE_REF, "backend/services", "backend/utils/formato.py")
     sys.path.insert(0, str(codigo))
 
     from flask import Flask

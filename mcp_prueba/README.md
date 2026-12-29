@@ -89,8 +89,10 @@ y `tests/test_consultas.py` comparan los dos resultados.
 
 Python 3.10 a 3.12 y PostgreSQL instalado (`initdb`, `pg_ctl` y `psql` en el PATH, o su carpeta en
 `MCP_TEST_PG_BIN`). Crean su propia base en `127.0.0.1` y la borran al terminar; no usan
-`DATABASE_URL` ni el `.env`. Comparan contra la app de la rama `MCP_APP_REF` (por defecto
-`feat/reporte-regularidad`); si esa rama no está, los tests con base se saltean.
+`DATABASE_URL` ni el `.env`. Comparan contra el backend commiteado en esta rama (`MCP_APP_REF`, por
+defecto `HEAD`). El reporte diario de la app todavía no está acá: mientras falte, su cálculo se toma de
+`MCP_REPORTE_REF` (por defecto `feat/reporte-regularidad`), y sin esa rama se saltean solo esas
+comparaciones. La primera línea de pytest dice qué commits usó.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -187,6 +189,9 @@ real se acerca, hay que dividir el reporte en partes.
 
 Las demás herramientas cortan la página a unos 55.000 caracteres por copia, aunque se pida un `limite`
 mayor, y `siguiente` dice por dónde seguir. Con datos de prueba, 25 pedidos o deudas ocupan unos 13.000.
+
+La lista de herramientas (`tools/list`) ocupa unos 20.000 caracteres y un test le pone un tope de 22.000:
+Claude puede cargarla en cada conversación. Por eso las consultas no publican esquema de salida.
 
 ## Migraciones de la app
 
