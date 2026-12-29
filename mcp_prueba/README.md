@@ -1,15 +1,57 @@
-# Servidor MCP del reporte del día
+# Servidor MCP de Sirio Arabia
 
-Conector de solo lectura para Claude Duet, con una sola herramienta, `reporte_del_dia`: deudas
-vencidas, deudas que vencen hoy, clientes que ya deberían haber vuelto a comprar y clientes perdidos.
+Conector de solo lectura para Claude Duet: el reporte del día y diez herramientas para consultar
+clientes, empresas, catálogos, pedidos, deudas y el calendario. Ninguna crea, modifica ni borra.
 
 - **Muestra datos reales** de la base de la app, de todos los vendedores: quien tenga el token ve
   todo. Si la base no responde, devuelve un error; nunca datos inventados.
-- Entra con el rol `mcp_reader`, que solo puede leer las dos vistas del esquema `mcp`.
+- Entra con el rol `mcp_reader`, que solo puede leer las vistas del esquema `mcp`.
 - No depende del resto del repo: se despliega subiendo esta carpeta sola.
-- El log guarda la hora de cada llamada y, si falla, el tipo de error. Nunca nombres ni montos.
+- El log guarda la hora de cada llamada y, si falla, el tipo de error. Nunca nombres, montos ni lo que se buscó.
 
-## Reglas
+## Herramientas
+
+| Herramienta | Qué trae | Filtros |
+| --- | --- | --- |
+| `reporte_del_dia` | Vencidas, vencen hoy, sin comprar y perdidos según su ritmo | |
+| `buscar_clientes` | Provincia, forma de pago, empresas y última compra | `buscar`, `provincia`, `incluir_archivados` |
+| `ficha_cliente` | Legajo, plazo con cada empresa, contactos, entregas y resumen de deudas | `cliente` o `cliente_id` |
+| `buscar_empresas` | Demora, plazo, forma de pago y cantidad de clientes | `buscar`, `incluir_archivadas` |
+| `ficha_empresa` | Legajo y sus clientes, con plazo y última compra | `empresa` o `empresa_id` |
+| `catalogo_empresa` | Filas de la planilla de productos, con sus columnas originales | `empresa` o `empresa_id`, `buscar` |
+| `listar_pedidos` | Fechas, productos, importe y estado | cliente, empresa, `desde`, `hasta`, `estado_entrega` |
+| `detalle_pedido` | Un pedido, el origen de su vencimiento y todos sus pagos | `pedido_id` |
+| `listar_deudas` | Monto, saldo, vencimiento y pagos | `situacion`, cliente, empresa, `vence_*`, `cobro_*` |
+| `calendario` | Entregas estimadas, vencimientos y cumpleaños | `desde`, `hasta`, `tipo`, cliente, empresa |
+| `clientes_sin_compras` | Sin comprar hace 1 a 2, 2 a 3 y 3 meses o más; aparte, los que nunca compraron | `tramo`, `agrupar_por`, empresa |
+
+Las listas se piden con `limite` (25, máximo 100) y `desde_fila`; `paginado` trae el total y el
+`siguiente`. Los nombres se buscan sin acentos ni mayúsculas; si hay más de uno, la herramienta no
+elige: devuelve los candidatos con su id.
+
+**Lo que el sistema no guarda**, y por eso no aparece:
+
+- Número de factura: hay tipo de comprobante (FACTURA o REMITO) y si tiene adjuntos.
+- Productos de un pedido como lista: son texto libre y pueden faltar.
+- "Anticipado" como condición de pago.
+- Entregas confirmadas: `entrega_real` suele ser una copia de la estimada. Van las dos fechas, y
+  `entrega_real_igual_a_estimada`.
+
+**Reglas propias.** `pagadas_sin_marcar` separa las deudas cuyos pagos cubren el importe pero nadie
+marcó como cobradas, igual que el reporte. Una deuda cobrada tiene saldo 0 aunque falten pagos. Sin
+monto es `null`, nunca 0, y los totales dicen cuántas faltan. Pedidos, deudas y calendario incluyen
+clientes y empresas archivados; las búsquedas y `clientes_sin_compras` no. Los eliminados, los
+borradores y los pagos anulados no aparecen nunca. Los meses son de calendario: el 31/03, "hace un
+mes" es el 28/02.
+
+**Datos personales.** Se ven CUIT, teléfonos, mails, direcciones, contactos y cumpleaños (sin año). No
+se exponen usuarios de la app, quién anuló un pago, direcciones de archivos, notas personales de los
+contactos ni datos de cuentas bancarias (solo si están cargados).
+
+**Catálogo.** Se lee de `company_product_sheet.data`, donde la app guarda el archivo. Acepta `.xlsx` y
+`.csv`; un `.xls` hay que volver a subirlo. Los PDF de catálogo solo se cuentan.
+
+## Reglas de `reporte_del_dia`
 
 | Sección | Qué entra |
 | --- | --- |
@@ -31,7 +73,7 @@ marcar como cobrado, pares sin intervalo calculable) se cuenta en `aviso`.
 
 Las reglas están copiadas de `backend/models.py`, `backend/services/saldos.py` y
 `reporte_diario/regularidad.py`. Si cambian allá, hay que cambiarlas acá; `tests/test_base.py`
-compara los dos resultados.
+y `tests/test_consultas.py` comparan los dos resultados.
 
 ## Variables
 
@@ -60,7 +102,13 @@ python -m pytest -rs
 En bash, desde la raíz del repo. `URL_ADMIN` es la URL de la base con el rol dueño de las tablas;
 cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
 
-1. **Rol y vistas.** Se puede repetir. Si detecta permisos de más, aborta sin dejar nada.
+**Si ya está andando la versión con solo `reporte_del_dia`**, alcanza con los pasos 1, 4 y 5, en ese
+orden: el rol, la contraseña, el token y las variables no cambian. El servidor viejo sigue andando con
+las vistas nuevas. Al final, en Claude, actualizar el conector para que vea las herramientas y revisar
+que ninguna haya quedado en "Always ask".
+
+1. **Rol y vistas.** Se puede repetir y no toca la contraseña. Si detecta permisos de más, aborta sin
+   dejar nada.
 
    ```bash
    psql "$URL_ADMIN" -X -v ON_ERROR_STOP=1 -f mcp_prueba/sql/01_mcp_reader.sql
@@ -103,11 +151,28 @@ cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
        perdidos: (.clientes_perdidos | length)})'
    ```
 
+   Lo mismo con las demás: cambiar `name` y mirar solo `isError` y el total. Con `listar_deudas`:
+
+   ```bash
+   curl -sS "https://DOMINIO/mcp" \
+     -H @<(printf 'Authorization: Bearer %s' "$MCP_TOKEN") \
+     -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"listar_deudas","arguments":{"limite":1}}}' |
+     jq '.result | {isError, total: .structuredContent.paginado.total}'
+   ```
+
 6. **Actualizar el token** en el conector de Duet. La URL y el nombre de la herramienta no cambian.
 
-**Volver atrás.** `psql "$URL_ADMIN" -X -v ON_ERROR_STOP=1 -f mcp_prueba/sql/99_rollback.sql` corta
-el acceso en el momento, sin desplegar: la herramienta pasa a responder con error. No toca las
-tablas de la app. No conviene volver a la versión anterior del servidor: devuelve datos inventados.
+**Volver atrás.** Ninguna de las dos toca las tablas de la app ni necesita desplegar:
+
+- `98_volver_a_reporte.sql` quita solo las vistas nuevas. `reporte_del_dia` sigue andando, con la misma
+  contraseña; las demás responden con error. Después se puede desplegar el servidor anterior (3cfbb81).
+  Si alguna vez se vuelve a correr el `01` de esa versión, antes hay que correr este.
+- `99_rollback.sql` corta todo el acceso y borra el rol: para volver hay que poner la contraseña de nuevo.
+
+```bash
+psql "$URL_ADMIN" -X -v ON_ERROR_STOP=1 -f mcp_prueba/sql/98_volver_a_reporte.sql
+```
 
 ## Tamaño de la respuesta
 
@@ -120,13 +185,20 @@ Cada deuda ocupa entre 230 y 290 caracteres por copia. El máximo se alcanza con
 deudas si cuenta solo el texto, o con unas 250 a 300 si cuentan las dos. Nada se recorta: si la base
 real se acerca, hay que dividir el reporte en partes.
 
+Las demás herramientas cortan la página a unos 55.000 caracteres por copia, aunque se pida un `limite`
+mayor, y `siguiente` dice por dónde seguir. Con datos de prueba, 25 pedidos o deudas ocupan unos 13.000.
+
 ## Migraciones de la app
 
 PostgreSQL no deja cambiar el tipo ni borrar una columna que usa una vista, y la app no arranca si
 falla una migración. Agregar columnas no molesta, y ninguna migración actual choca. Antes de una que
-cambie el tipo o borre columnas de `order`, `client`, `company`, `collection`, `logistics_status` o
-`collection_payment`: correr `99_rollback.sql`, migrar, correr `01_mcp_reader.sql` y volver a poner
-la contraseña.
+cambie el tipo o borre columnas de una tabla que usan las vistas:
+
+- `order`, `client`, `company`, `collection`, `logistics_status` o `collection_payment`: correr
+  `99_rollback.sql`, migrar, correr `01_mcp_reader.sql` y volver a poner la contraseña.
+- `client_company_link`, `client_branch`, `client_delivery_place`, `client_birthday`,
+  `client_document`, `company_document`, `company_product_sheet` u `order_attachment`: alcanza con
+  `98_volver_a_reporte.sql`, migrar y `01_mcp_reader.sql`; la contraseña queda.
 
 ## Límite conocido
 
@@ -142,8 +214,8 @@ Claude se conecta desde la nube de Anthropic: necesita una URL pública con HTTP
 2. Pegar la URL completa, por ejemplo `https://mcp.example.com/mcp`.
 3. En "Sign-in method" elegir **API key**, pegar el token y en "Send as" elegir
    **Authorization: Bearer**. No elegir OAuth, aunque aparezca como detectado.
-4. Revisar que `reporte_del_dia` no esté en "Always ask": una tarea programada podría quedar
-   esperando la aprobación.
+4. Revisar que ninguna herramienta que use una tarea programada esté en "Always ask": la
+   tarea podría quedar esperando la aprobación.
 
 ## Probar la tarea programada
 
