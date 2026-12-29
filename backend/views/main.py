@@ -8952,8 +8952,6 @@ def cobranzas_pago_anular(payment_id: int):
 
         total_credit = 0.0
 
-        max_due_all = None
-
         try:
 
             for pr in (
@@ -8981,12 +8979,6 @@ def cobranzas_pago_anular(payment_id: int):
                 elif kind == "PAYMENT":
 
                     total_paid += abs(amt)
-
-                dd = getattr(pr, "due_date", None)
-
-                if dd and (max_due_all is None or dd > max_due_all):
-
-                    max_due_all = dd
 
         except Exception:
 
@@ -9052,25 +9044,11 @@ def cobranzas_pago_anular(payment_id: int):
 
                     pass
 
-            max_due_all = None
-
 
 
         net_due = float(base_monto or 0.0) - float(total_credit or 0.0)
 
-        try:
-
-            # actualizar vencimiento estimado al más lejano si hay alguno
-
-            if max_due_all:
-
-                coll.fecha_pago_estimada = max_due_all
-
-        except Exception:
-
-            pass
-
-
+        # Anular un pago no toca el vencimiento: es entrega + plazo (models.py), no la fecha de un pago.
 
         try:
 
@@ -14312,8 +14290,6 @@ def nueva_cobranza_create():
 
 
 
-    max_due = None
-
 
 
     def _already_inserted_recent(kind: str, method: str, amount_val: float, due_dt, notes_val: str) -> bool:
@@ -14632,10 +14608,6 @@ def nueva_cobranza_create():
 
 
 
-            if due_dt and (max_due is None or due_dt > max_due):
-
-                max_due = due_dt
-
 
 
     if not is_draft:
@@ -14745,10 +14717,6 @@ def nueva_cobranza_create():
                     )
 
                 )
-
-            if due_dt and (max_due is None or due_dt > max_due):
-
-                max_due = due_dt
 
 
 
@@ -14914,8 +14882,6 @@ def nueva_cobranza_create():
 
     total_credit = 0.0
 
-    max_due_all = None
-
     methods_used = set()
 
     try:
@@ -14958,29 +14924,19 @@ def nueva_cobranza_create():
 
                     methods_used.add(m)
 
-            dd = getattr(p, "due_date", None)
-
-            if dd and (max_due_all is None or dd > max_due_all):
-
-                max_due_all = dd
-
     except Exception:
 
         total_paid = 0.0
 
         total_credit = 0.0
 
-        max_due_all = None
-
 
 
     net_due = base_monto - total_credit
 
-    # Vencimiento estimado: tomar el más lejano entre lo ingresado históricamente
+    # Registrar un pago no toca el vencimiento: es entrega + plazo (models.py) o el tipeado en el form.
 
-    if max_due_all:
-
-        coll.fecha_pago_estimada = max_due_all
+    # La fecha del pago (tambien la de un cheque a futuro) queda solo en CollectionPayment.due_date.
 
     try:
 
