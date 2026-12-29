@@ -3227,6 +3227,22 @@ def _invalidate_notif_count_cache():
 
 
 
+def _deuda_saldada(base_monto: float, total_paid: float, total_credit: float):
+
+    """¿Pagos y notas de credito cubren el importe? None si no hay importe conocido.
+
+    Sin importe (vacio o 0) no se puede saber: nunca alcanza para dar la deuda por cobrada.
+
+    """
+
+    if base_monto <= 0.009:
+
+        return None
+
+    return total_paid >= base_monto - total_credit
+
+
+
 def _sync_entrega_desde_cobro(coll, lg=None):
 
     """Fuente unica de verdad: si la cobranza esta cobrada, la entrega se da por realizada.
@@ -9046,27 +9062,23 @@ def cobranzas_pago_anular(payment_id: int):
 
 
 
-        net_due = float(base_monto or 0.0) - float(total_credit or 0.0)
-
         # Anular un pago no toca el vencimiento: es entrega + plazo (models.py), no la fecha de un pago.
 
         try:
 
-            if net_due <= 0:
+            saldada = _deuda_saldada(base_monto, total_paid, total_credit)
+
+            if saldada:
 
                 if not coll.fecha_cobro_efectiva:
 
                     coll.fecha_cobro_efectiva = datetime.utcnow()
 
-            elif float(total_paid or 0.0) >= float(net_due or 0.0):
-
-                if not coll.fecha_cobro_efectiva:
-
-                    coll.fecha_cobro_efectiva = datetime.utcnow()
-
-            else:
+            elif saldada is not None:
 
                 coll.fecha_cobro_efectiva = None
+
+            # Sin importe conocido (None) el cobro queda como estaba: ni se marca ni se borra.
 
         except Exception:
 
@@ -14948,23 +14960,7 @@ def nueva_cobranza_create():
 
         else:
 
-            # total adeudado luego de notas de crédito
-
-            if base_monto <= 0.009:
-
-                # Sin monto válido no se puede cerrar el pedido.
-
-                coll.fecha_cobro_efectiva = None
-
-            elif net_due <= 0:
-
-                # no queda nada por cobrar
-
-                if not coll.fecha_cobro_efectiva:
-
-                    coll.fecha_cobro_efectiva = datetime.utcnow()
-
-            elif total_paid >= net_due:
+            if _deuda_saldada(base_monto, total_paid, total_credit):
 
                 if not coll.fecha_cobro_efectiva:
 
@@ -14972,7 +14968,7 @@ def nueva_cobranza_create():
 
             else:
 
-                # pago parcial: mantener pendiente
+                # pago parcial, o sin monto válido: mantener pendiente
 
                 coll.fecha_cobro_efectiva = None
 
