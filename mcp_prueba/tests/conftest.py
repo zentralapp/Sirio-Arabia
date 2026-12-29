@@ -16,6 +16,8 @@ import socket
 import subprocess
 import sys
 import tarfile
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -28,9 +30,20 @@ APP_REF = os.environ.get("MCP_APP_REF", "feat/reporte-regularidad")
 PG_BIN = os.environ.get("MCP_TEST_PG_BIN", "")  # vacío: el del PATH
 BASE = "mcp_descartable"
 
+D = Decimal
+HOY = date(2026, 10, 29)  # jueves
+
 for _variable in [v for v in os.environ if v.startswith("PG") or v == "DATABASE_URL"]:
     del os.environ[_variable]
 os.environ["LC_ALL"] = "C.UTF-8" if sys.platform != "darwin" else "en_US.UTF-8"  # macOS lo exige
+
+
+def dt(dia: date, hora=0) -> datetime:
+    return datetime(dia.year, dia.month, dia.day, hora)
+
+
+def hace(dias: int) -> datetime:
+    return dt(HOY - timedelta(days=dias))
 
 
 def puerto_libre() -> int:
@@ -71,7 +84,7 @@ class Cluster:
         assert Path(real[3]).resolve() == self.datos.resolve()
         return conn
 
-    def correr_sql(self, archivo: str) -> subprocess.CompletedProcess:
+    def correr_sql(self, archivo: str | Path) -> subprocess.CompletedProcess:
         self.conectar().close()
         return subprocess.run(
             [pg("psql"), self.url(), "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", str(SQL / archivo)],
@@ -171,3 +184,43 @@ def sesion(cluster, app):
     db.session.commit()
     yield db.session
     db.session.rollback()
+
+
+@pytest.fixture
+def cargar(sesion):
+    """Fábrica de clientes, empresas y pedidos con los modelos reales de la app."""
+    from backend.models import Client, Collection, CollectionPayment, Company, LogisticsStatus, Order
+
+    class Cargar:
+        def cliente(self, razon="Razón", fantasia="", archivado=False):
+            return self._guardar(Client(apellido=razon, nombre=fantasia, archived=archivado))
+
+        def empresa(self, nombre="Empresa", marca=None, plazo=30, archivada=False):
+            return self._guardar(
+                Company(nombre=nombre, marca=marca, plazo_pago_promedio_dias=plazo, archived=archivada)
+            )
+
+        def pedido(self, cliente, empresa, *, coll=None, log=None, pagos=(), **campos):
+            pedido = self._guardar(Order(client_id=cliente.id, company_id=empresa.id, **campos))
+            if coll is not None:
+                sesion.add(Collection(order_id=pedido.id, **coll))
+            if log is not None:
+                sesion.add(LogisticsStatus(order_id=pedido.id, **log))
+            for kind, monto, anulado in pagos:
+                sesion.add(
+                    CollectionPayment(
+                        order_id=pedido.id,
+                        kind=kind,
+                        amount=D(monto),
+                        voided_at=dt(HOY) if anulado else None,
+                    )
+                )
+            sesion.flush()
+            return pedido
+
+        def _guardar(self, fila):
+            sesion.add(fila)
+            sesion.flush()
+            return fila
+
+    return Cargar()

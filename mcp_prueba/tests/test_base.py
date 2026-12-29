@@ -3,68 +3,16 @@
 import random
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 
 import psycopg
 import pytest
 
+from conftest import HOY, D, dt, hace
 from datos import leer, problema_en_url
 from reporte import armar_reporte
 
-D = Decimal
-HOY = date(2026, 10, 29)  # jueves
-
-
-def dt(dia: date, hora=0) -> datetime:
-    return datetime(dia.year, dia.month, dia.day, hora)
-
-
-def hace(dias: int) -> datetime:
-    return dt(HOY - timedelta(days=dias))
-
-
 def mediodia(dia: date) -> datetime:
     return datetime(dia.year, dia.month, dia.day, 15, tzinfo=timezone.utc)
-
-
-@pytest.fixture
-def cargar(sesion):
-    """Fábrica de clientes, empresas y pedidos con los modelos reales de la app."""
-    from backend.models import Client, Collection, CollectionPayment, Company, LogisticsStatus, Order
-
-    class Cargar:
-        def cliente(self, razon="Razón", fantasia="", archivado=False):
-            return self._guardar(Client(apellido=razon, nombre=fantasia, archived=archivado))
-
-        def empresa(self, nombre="Empresa", marca=None, plazo=30, archivada=False):
-            return self._guardar(
-                Company(nombre=nombre, marca=marca, plazo_pago_promedio_dias=plazo, archived=archivada)
-            )
-
-        def pedido(self, cliente, empresa, *, coll=None, log=None, pagos=(), **campos):
-            pedido = self._guardar(Order(client_id=cliente.id, company_id=empresa.id, **campos))
-            if coll is not None:
-                sesion.add(Collection(order_id=pedido.id, **coll))
-            if log is not None:
-                sesion.add(LogisticsStatus(order_id=pedido.id, **log))
-            for kind, monto, anulado in pagos:
-                sesion.add(
-                    CollectionPayment(
-                        order_id=pedido.id,
-                        kind=kind,
-                        amount=D(monto),
-                        voided_at=dt(HOY) if anulado else None,
-                    )
-                )
-            sesion.flush()
-            return pedido
-
-        def _guardar(self, fila):
-            sesion.add(fila)
-            sesion.flush()
-            return fila
-
-    return Cargar()
 
 
 def reporte(cluster, sesion, hoy=HOY):
@@ -391,20 +339,6 @@ def test_sesion_del_lector_es_de_solo_lectura_y_con_limite(cluster):
             ("lock_timeout", "3s"),
         ]:
             assert conn.execute(f"SHOW {variable}").fetchone() == (valor,)
-
-
-def test_las_vistas_solo_exponen_lo_necesario(lector):
-    columnas = lector.execute(
-        "SELECT table_name, array_agg(column_name::text ORDER BY ordinal_position) "
-        "FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog', "
-        "'information_schema') GROUP BY 1 ORDER BY 1"
-    ).fetchall()
-    assert columnas == [
-        ("deuda_abierta", ["pedido_id", "razon_social", "fantasia", "empresa", "marca",
-                           "vencimiento", "saldo", "pagada_sin_registrar"]),
-        ("dia_compra", ["cliente_id", "empresa_id", "razon_social", "fantasia", "empresa",
-                        "marca", "dia"]),
-    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(

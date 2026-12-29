@@ -160,17 +160,32 @@ def test_no_arranca_mal_configurado(extra, motivo):
         assert secreto not in r.stderr + r.stdout
 
 
-def usar(url):
+CONSULTAS = {
+    "buscar_clientes": {"buscar": "razon"},
+    "ficha_cliente": {"cliente": "RAZON secreta"},
+    "buscar_empresas": {},
+    "ficha_empresa": {"empresa_id": 1},
+    "catalogo_empresa": {"empresa": "emp"},
+    "listar_pedidos": {"cliente_id": 1, "limite": 5},
+    "detalle_pedido": {"pedido_id": 1},
+    "listar_deudas": {"situacion": "vencidas"},
+    "calendario": {"tipo": "cobranza"},
+    "clientes_sin_compras": {"tramo": "nunca"},
+}
+
+
+def usar(url, nombre="reporte_del_dia", argumentos=None):
     async def _usar():
         async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {TOKEN}"}) as http:
             async with Client(streamable_http_client(f"{url}/mcp", http_client=http)) as cliente:
                 herramientas = (await cliente.list_tools()).tools
-                return herramientas, await cliente.call_tool("reporte_del_dia", {})
+                return herramientas, await cliente.call_tool(nombre, argumentos or {})
 
     return asyncio.run(_usar())
 
 
-def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
+@pytest.fixture
+def una_deuda(sesion):
     from backend.models import Client as Cliente
     from backend.models import Collection, Company, Order
 
@@ -181,9 +196,12 @@ def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
     sesion.add(Collection(order_id=1, fecha_pago_estimada=datetime.now() - timedelta(days=10)))
     sesion.commit()
 
+
+def test_cliente_mcp_lista_y_llama(servidor, una_deuda, cluster):
     url, log = servidor
-    [herramienta], resultado = usar(url)
-    assert herramienta.name == "reporte_del_dia"
+    herramientas, resultado = usar(url)
+    assert {h.name for h in herramientas} == {"reporte_del_dia", *CONSULTAS}
+    herramienta = next(h for h in herramientas if h.name == "reporte_del_dia")
     assert herramienta.annotations.read_only_hint is True
     assert not herramienta.input_schema.get("properties")
     assert "no los recalcules" in herramienta.description
@@ -211,6 +229,60 @@ def test_cliente_mcp_lista_y_llama(servidor, sesion, cluster):
     assert f"{datos['generated_at']} tool=reporte_del_dia" in texto
     for privado in (TOKEN, cluster.clave_lector, "Razón Secreta", "1234567", "1.234.567"):
         assert privado not in texto
+
+
+@pytest.mark.parametrize("nombre", CONSULTAS)
+def test_cada_consulta_por_un_cliente_real(servidor, una_deuda, nombre):
+    url, log = servidor
+    herramientas, resultado = usar(url, nombre, CONSULTAS[nombre])
+    herramienta = next(h for h in herramientas if h.name == nombre)
+    notas = herramienta.annotations
+    assert (notas.read_only_hint, notas.destructive_hint, notas.idempotent_hint) == (True, False, True)
+    assert "Solo lectura" in herramienta.description
+    assert all(p.get("description") for p in herramienta.input_schema["properties"].values())
+
+    assert not resultado.is_error, resultado.content
+    datos = resultado.structured_content
+    [copia] = resultado.content
+    assert json.loads(copia.text) == datos
+    assert set(herramienta.output_schema["required"]) == set(datos)
+    assert datos["aviso"].startswith("Datos reales de la app, solo lectura.")
+    texto = log.read_text()
+    assert f"{datos['generated_at']} tool={nombre}" in texto
+    assert "Razón Secreta" not in texto and "RAZON" not in texto
+
+
+@pytest.mark.parametrize(
+    "nombre, argumentos, mensaje",
+    [
+        ("listar_deudas", {"client": "x"}, "parámetros que no existen. Los válidos son: situacion, cliente"),
+        ("listar_deudas", {"situacion": "impagas"}, "Opciones: abiertas, pendientes"),
+        ("listar_deudas", {"limite": "muchas"}, "no corresponde: limite."),
+        ("detalle_pedido", {}, "no corresponde: pedido_id."),
+        ("detalle_pedido", {"pedido_id": 10**12}, "no corresponde: pedido_id."),
+        ("ficha_cliente", {"cliente_id": 10**30}, "No existe cliente"),
+        ("ficha_cliente", {"cliente": "razon sekreta"}, "Parecidos: Razón Secreta (id 1)"),
+    ],
+)
+def test_error_claro_en_castellano(servidor, una_deuda, nombre, argumentos, mensaje):
+    url, log = servidor
+    _, resultado = usar(url, nombre, argumentos)
+    assert resultado.is_error and resultado.structured_content is None
+    [contenido] = resultado.content
+    assert mensaje in contenido.text
+    for interno in ("Error executing", "validation", "pydantic", "SELECT", "mcp."):
+        assert interno not in contenido.text
+    # El error puede nombrar clientes: no tiene que quedar en el log.
+    assert "Razón Secreta" not in log.read_text() and "sekreta" not in log.read_text()
+
+
+def test_consulta_sin_base_da_error_y_no_inventa(servidor_sin_base):
+    url, log = servidor_sin_base
+    _, resultado = usar(url, "listar_deudas")
+    assert resultado.is_error and "No significa que no haya datos" in resultado.content[0].text
+    texto = log.read_text()
+    assert "tool=listar_deudas error=OperationalError" in texto
+    assert CLAVE_FALSA not in texto and "Traceback" not in texto
 
 
 def test_llamada_suelta_sin_initialize(servidor):

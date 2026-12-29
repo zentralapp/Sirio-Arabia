@@ -1,6 +1,9 @@
 """Lectura de la base con el rol mcp_reader: solo las vistas del esquema mcp (sql/)."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
+from threading import BoundedSemaphore
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -11,6 +14,8 @@ from reporte import ComprasPar, DeudaAbierta, fin_de_hoy, nombre_cliente, nombre
 ROL = "mcp_reader"
 TIMEOUT_CONEXION_S = 5
 TIMEOUT_CONSULTA_MS = 10_000
+# El rol admite 5 conexiones: Claude puede llamar varias herramientas a la vez y tienen que esperar.
+_turnos = BoundedSemaphore(4)
 
 
 def problema_en_url(url: str) -> str | None:
@@ -26,15 +31,28 @@ def problema_en_url(url: str) -> str | None:
     return None
 
 
+@contextmanager
+def conectar(url: str) -> Iterator[psycopg.Connection]:
+    """Transacción de solo lectura, con límite de tiempo y la misma foto para todas sus consultas."""
+    with (
+        _turnos,
+        psycopg.connect(
+            url,
+            connect_timeout=TIMEOUT_CONEXION_S,
+            application_name="mcp_reporte",
+            row_factory=dict_row,
+        ) as conn,
+    ):
+        conn.read_only = True
+        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        conn.execute("SELECT set_config('statement_timeout', %s, true)", [str(TIMEOUT_CONSULTA_MS)])
+        yield conn
+
+
 def leer(url: str, hoy: date) -> tuple[list[DeudaAbierta], list[ComprasPar]]:
     """Deudas vencidas, que vencen "hoy" o sin vencimiento, y días de compra hasta hoy."""
-    with psycopg.connect(
-        url, connect_timeout=TIMEOUT_CONEXION_S, application_name="mcp_reporte"
-    ) as conn:
-        conn.read_only = True
-        conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ  # misma foto en las dos consultas
-        conn.execute("SELECT set_config('statement_timeout', %s, true)", [str(TIMEOUT_CONSULTA_MS)])
-        with conn.cursor(row_factory=dict_row) as cur:
+    with conectar(url) as conn:
+        with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT pedido_id, razon_social, fantasia, empresa, marca,

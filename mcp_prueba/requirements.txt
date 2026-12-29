@@ -4,3 +4,4 @@ starlette==1.7.0
 uvicorn==0.54.0
 tzdata==2026.6
 psycopg[binary]==3.2.3
+openpyxl==3.1.5
