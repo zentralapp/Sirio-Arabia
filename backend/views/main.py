@@ -38,6 +38,8 @@ import re
 
 import unicodedata
 
+from types import SimpleNamespace
+
 from ..extensions import db
 
 from ..models import Client, Company, ClientCompanyLink, ClientCompanyBalance, RelationStatus, Order, LogisticsStatus, Collection, CollectionPayment, PaymentMethod, ClientBranch, ClientDeliveryPlace, ClientBirthday, OrderAttachment, ClientDocument, CompanyDocument, CompanyProductSheet, ClientAlertState, CommissionState, AppUser, CollectionDraft, OrderDraft
@@ -51,6 +53,7 @@ from ..models import (
     condiciones_estado_cobranza,
     estado_cobranza_de,
     hoy_negocio,
+    vencimiento_efectivo_de,
 )
 
 from sqlalchemy import func, text, or_, and_, case, cast, select, String
@@ -12954,9 +12957,7 @@ def nueva_cobranza():
 
                     try:
 
-                        if coll is not None and getattr(coll, "fecha_pago_estimada", None):
-
-                            order_venc_iso = _to_date_iso(coll.fecha_pago_estimada)
+                        order_venc_iso = _to_date_iso(vencimiento_efectivo_de(coll or SimpleNamespace(order=o)))
 
                     except Exception:
 
@@ -13492,67 +13493,11 @@ def api_cobranzas_pedidos_pendientes():
 
     def _calc_venc(order: Order):
 
-        col = getattr(order, "collection", None)
+        # Sin fila de cobranza la regla se aplica igual: solo necesita el pedido.
 
-        if col is not None and getattr(col, "fecha_pago_estimada", None):
+        coll = getattr(order, "collection", None) or SimpleNamespace(order=order)
 
-            return _iso_date(col.fecha_pago_estimada)
-
-        # Vencimiento: entrega efectiva (si existe) o fecha pedido + plazo
-
-        base_dt = None
-
-        lg = getattr(order, "logistics", None)
-
-        if lg is not None and getattr(lg, "fecha_entrega_efectiva", None):
-
-            base_dt = lg.fecha_entrega_efectiva
-
-        if base_dt is None:
-
-            # Fecha base del pedido: preferir fecha_compra (si existe) y como fallback created_at
-
-            if lg is not None and getattr(lg, "fecha_compra", None):
-
-                base_dt = lg.fecha_compra
-
-            else:
-
-                base_dt = getattr(order, "created_at", None)
-
-        plazo = getattr(order, "plazo_pago_dias", None)
-
-        if plazo is None:
-
-            try:
-
-                comp = getattr(order, "company", None)
-
-                plazo = getattr(comp, "plazo_pago_promedio_dias", None) if comp is not None else None
-
-            except Exception:
-
-                plazo = None
-
-        try:
-
-            plazo_i = int(plazo or 0)
-
-        except Exception:
-
-            plazo_i = 0
-
-        try:
-
-            if base_dt is None:
-
-                return None
-
-            return _iso_date(base_dt + timedelta(days=max(0, plazo_i)))
-
-        except Exception:
-
-            return None
+        return _iso_date(vencimiento_efectivo_de(coll))
 
 
 
@@ -14463,6 +14408,10 @@ def nueva_cobranza_create():
 
         pass
 
+    # Lo que el form precargo como vencimiento, antes de aplicar la entrega que venga en el form.
+
+    venc_precargado = vencimiento_efectivo_de(coll)
+
     try:
 
         if raw_entrega != "":
@@ -14477,7 +14426,19 @@ def nueva_cobranza_create():
 
         if raw_venc != "":
 
-            coll.fecha_pago_estimada = _parse_datetime_like(raw_venc) if raw_venc else None
+            venc_form = _parse_datetime_like(raw_venc)
+
+            # Si no habia vencimiento guardado y llega el calculado, no se guarda: congelarlo
+
+            # haria que deje de seguir a la entrega y al plazo. Uno distinto (tipeado) si.
+
+            calculados = {d.date() for d in (venc_precargado, vencimiento_efectivo_de(coll)) if d}
+
+            es_calculado = venc_form is not None and venc_form.date() in calculados
+
+            if coll.fecha_pago_estimada is not None or not es_calculado:
+
+                coll.fecha_pago_estimada = venc_form
 
     except Exception:
 
