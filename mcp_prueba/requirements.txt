@@ -1,0 +1,6 @@
+# Versiones compatibles con Python 3.10 y 3.12 (mcp 2.4.0 ya pide 3.11+).
+mcp==2.3.0
+starlette==1.7.0
+uvicorn==0.54.0
+tzdata==2026.6
+psycopg[binary]==3.2.3
