@@ -57,8 +57,9 @@ contactos ni datos de cuentas bancarias (solo si están cargados).
 categoría `CATALOGO` de empresas activas; las demás categorías (constancias, cuentas bancarias) no se
 pueden abrir. Cada archivo se abre en un proceso aparte (`lector.py`), sin el token ni la URL de la base.
 
-- Las páginas con texto van como texto; los escaneos, como imagen reducida (PNG de 8 grises
-  si entra; si no, JPEG). No hay OCR: el número de un
+- Las páginas con texto van como texto, ordenado por renglones como se ve (` | ` separa columnas); los
+  escaneos, como imagen reducida (PNG de 8 grises si entra; si no, JPEG). Un folleto, con poco texto y
+  algo dibujado, lleva las dos cosas: el nombre del producto suele estar solo en el dibujo. No hay OCR: el número de un
   escaneo lo lee Claude mirando la imagen, y `buscar` no encuentra nada en esas páginas.
 - Límites: archivo de 30 MB, 400 páginas, 60 megapíxeles, 1 GB de memoria, 45 segundos por paso y dos
   lecturas a la vez. Si se pasa, está dañado o tiene contraseña, responde con un aviso.

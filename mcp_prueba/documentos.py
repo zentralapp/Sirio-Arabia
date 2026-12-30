@@ -30,8 +30,12 @@ MAX_TEXTO = 60_000
 MAX_TEXTO_CON_IMAGEN = 25_000
 MAX_IMAGENES = 110_000
 MAX_UNA_IMAGEN = 100_000
+MAX_IMAGEN_CON_TEXTO = 36_000  # la página ya va como texto: la imagen es para ver lo dibujado
 MAX_IMAGENES_POR_VEZ = 3
 MINIMO_TEXTO = 25  # letras y números; con menos, y algo dibujado, la página se trata como escaneo
+# Un folleto trae el nombre del producto dibujado y como texto solo el embalaje: con menos letras que esto,
+# y algo dibujado, va el texto y también la imagen. Una lista de precios densa va solo como texto.
+TEXTO_DE_FOLLETO = 1200
 
 VISTAS = ("auto", "imagen")
 ZONAS = ("completa", "arriba", "abajo")
@@ -60,7 +64,7 @@ class DocumentoCatalogo(BaseModel):
 
 class PaginaCatalogo(BaseModel):
     pagina: int
-    texto: str | None = Field(description="null: va como imagen")
+    texto: str | None = Field(description="null: va solo como imagen")
     tiene_imagenes: bool = Field(description="Puede haber datos que solo se ven con ver=imagen")
     cortada: bool
 
@@ -168,40 +172,42 @@ def armar(
                 f"{sin_texto} páginas son imagen y no se pudieron buscar: no digas que el producto no está; "
                 "miralas llamando sin buscar."
             )
+        if con_dibujo := sum(p.folleto and p not in elegidas for p in paginas):
+            avisos.append(f"Otras {con_dibujo} páginas tienen partes dibujadas donde no se buscó: puede estar ahí.")
     if desde_pagina > len(paginas):
         avisos.append("desde_pagina está más allá de la última página que se puede leer.")
     pendientes = [p for p in elegidas if p.numero >= desde_pagina]
 
     imagenes: list[tuple[int, str, str]] = []
-    dibujadas: dict[int, dict] = {}
+    dibujadas: dict[int, dict | None] = {}
     texto_usado = imagen_usada = 0
     for i, p in enumerate(pendientes):
-        if ver == "imagen" or not p.legible:
-            if texto_usado > MAX_TEXTO_CON_IMAGEN:
-                break
+        sin_texto = ver == "imagen" or not p.legible
+        largo = 0 if sin_texto else len(json.dumps(p.texto, ensure_ascii=False))
+        con_imagen = sin_texto or p.folleto
+        tope = MAX_TEXTO_CON_IMAGEN if imagenes or con_imagen else MAX_TEXTO
+        if r.paginas and texto_usado + largo > tope:
+            break
+        if con_imagen:
             if p.numero not in dibujadas:
                 if dibujadas:
                     break
-                tanda = [q.numero for q in pendientes[i:] if ver == "imagen" or not q.legible]
-                dibujadas = {
-                    d["pagina"]: d
-                    for d in _lector(pedido.contenido, accion="imagenes", zona=zona, maximo=MAX_UNA_IMAGEN,
-                                     paginas=tanda[:MAX_IMAGENES_POR_VEZ])["imagenes"]
-                }  # fmt: skip
-            tipo, datos = dibujadas[p.numero]["tipo"], dibujadas[p.numero]["datos"]
-            if imagenes and imagen_usada + len(datos) > MAX_IMAGENES:
-                break
-            imagen_usada += len(datos)
-            imagenes.append((p.numero, tipo, datos))
-        else:
-            largo = len(json.dumps(p.texto, ensure_ascii=False))
-            if r.paginas and texto_usado + largo > (MAX_TEXTO_CON_IMAGEN if imagenes else MAX_TEXTO):
-                break
-            texto_usado += largo
-        como_imagen = bool(imagenes) and imagenes[-1][0] == p.numero
+                tanda = [
+                    (q.numero, MAX_IMAGEN_CON_TEXTO if q.folleto and ver != "imagen" else MAX_UNA_IMAGEN)
+                    for q in pendientes[i:] if ver == "imagen" or not q.legible or q.folleto
+                ]  # fmt: skip
+                dibujadas = _dibujar(pedido.contenido, zona, tanda[:MAX_IMAGENES_POR_VEZ])
+            if dibujo := dibujadas[p.numero]:
+                if imagenes and imagen_usada + len(dibujo["datos"]) > MAX_IMAGENES:
+                    break
+                imagen_usada += len(dibujo["datos"])
+                imagenes.append((p.numero, dibujo["tipo"], dibujo["datos"]))
+            else:
+                avisos.append(f"La página {p.numero} no se pudo ver como imagen: hay que mirarla en la app.")
+        texto_usado += largo
         r.paginas.append(
-            PaginaCatalogo(pagina=p.numero, texto=None if como_imagen else p.texto,
-                           tiene_imagenes=p.tiene_imagenes, cortada=p.cortada and not como_imagen)
+            PaginaCatalogo(pagina=p.numero, texto=None if sin_texto else p.texto,
+                           tiene_imagenes=p.tiene_imagenes, cortada=p.cortada and not sin_texto)
         )  # fmt: skip
     if len(r.paginas) < len(pendientes):
         r.siguiente_pagina = pendientes[len(r.paginas)].numero
@@ -210,12 +216,16 @@ def armar(
         avisos.append("Hay páginas con el texto cortado: lo que falta se ve solo en la app.")
     if imagenes:
         avisos.append(
-            "Las páginas sin texto van como imagen. Si no ves la imagen, decilo y no inventes. Leer números "
-            "de una imagen puede fallar: aclaralo, y si no se ve bien pedí zona=arriba o abajo."
+            "Las páginas sin texto, o con poco texto y algo dibujado, van como imagen. Si no ves la imagen, "
+            "decilo y no inventes. Leer números de una imagen puede fallar: aclaralo, y si no se ve bien pedí zona=arriba o abajo."
         )
         if zona != "completa":
             avisos.append(f"Las imágenes muestran solo la mitad de {zona} de cada página.")
-        if any(dibujadas[n]["reducida"] for n, *_ in imagenes):
+        en_imagen = {n for n, *_ in imagenes}
+        if any(p.texto is not None for p in r.paginas if p.pagina in en_imagen):
+            avisos.append("Las que traen texto e imagen van en chico: el nombre puede estar solo en la imagen; "
+                          "para verla mejor, ver=imagen.")  # fmt: skip
+        if any(dibujadas[p.pagina]["reducida"] for p in r.paginas if p.texto is None and p.pagina in en_imagen):
             avisos.append("La imagen se achicó mucho para poder mandarla.")
     r.aviso = " ".join([r.aviso, *avisos])
     return r, imagenes
@@ -231,8 +241,21 @@ class _Pagina:
         rotas = sum(ch == "\ufffd" or unicodedata.category(ch) in ("Co", "Cn") for ch in letras)
         util = sum(ch.isalnum() for ch in letras)
         self.legible = rotas * 10 <= len(letras) and (util >= MINIMO_TEXTO or cruda["solo_texto"])
+        self.folleto = self.legible and not cruda["solo_texto"] and util < TEXTO_DE_FOLLETO
         renglones = (limpiar(x) for x in cruda["texto"].splitlines())
         self.texto = "\n".join(x for x in renglones if x)
+
+
+def _dibujar(contenido: bytes, zona: str, tanda: list[tuple[int, int]]) -> dict[int, dict | None]:
+    """Por página, su imagen. Si la tanda falla se prueba solo la primera, y si tampoco sale queda en None:
+    una página que no se puede dibujar no tapa el resto del catálogo."""
+    for paginas in (tanda, tanda[:1])[: len(tanda)]:
+        try:
+            r = _lector(contenido, accion="imagenes", zona=zona, paginas=paginas)
+            return {d["pagina"]: d for d in r["imagenes"]}
+        except ErrorDeUso:
+            continue
+    return {tanda[0][0]: None}
 
 
 def _lector(contenido: bytes, **pedido) -> dict:

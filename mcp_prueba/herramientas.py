@@ -241,8 +241,8 @@ def registrar(mcp: MCPServer) -> None:
 
     @herramienta(
         "Leer un catálogo en PDF o imagen",
-        "Catálogo de una empresa subido como documento, por páginas: el texto o, si es un escaneo, la "
-        "página como imagen. Si hay varios, devuelve la lista: elegí con catalogo_id. Seguí con "
+        "Catálogo de una empresa subido como documento, por páginas: el texto, la página "
+        "como imagen (escaneos) o las dos cosas (folletos). Si hay varios, devuelve la lista: elegí con catalogo_id. Seguí con "
         "desde_pagina=siguiente_pagina. Si los renglones de una tabla salen mezclados, mirala con "
         "ver=imagen antes de dar un precio.",
     )

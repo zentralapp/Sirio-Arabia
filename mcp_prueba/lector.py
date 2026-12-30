@@ -10,6 +10,7 @@ import io
 import json
 import resource
 import sys
+import time
 
 MAX_PAGINAS = 400
 MAX_TEXTO_PAGINA = 40_000
@@ -17,6 +18,7 @@ MAX_TEXTO_TOTAL = 3_000_000
 MAX_PIXELES = 60_000_000
 MAX_MEMORIA = 1_000_000_000
 MAX_CPU_S = 40
+SIN_EMPEZAR_OTRA_S = 8  # pasado esto no se dibuja otra página: van las que ya están
 # Más resolución primero: para leer un precio importa más que la calidad del JPEG.
 LADOS = (1568, 1400, 1200, 1000, 800, 600, 450)
 CALIDADES = (75, 55, 40, 30)
@@ -66,7 +68,7 @@ def textos(datos: bytes) -> dict:
     for i in range(min(len(pdf), MAX_PAGINAS)):
         try:
             pagina = pdf[i]
-            texto = pagina.get_textpage().get_text_range()
+            texto = por_renglones(pagina.get_textpage())
             tipos = {o.type for o in pagina.get_objects(max_depth=3)}
         except pdfium.PdfiumError:
             texto, tipos = "", {pdfium.raw.FPDF_PAGEOBJ_IMAGE}
@@ -82,13 +84,60 @@ def textos(datos: bytes) -> dict:
     return {"total": len(pdf), "paginas": paginas}
 
 
-def imagenes(datos: bytes, numeros: list[int], zona: str, maximo: int) -> dict:
+def por_renglones(tp) -> str:
+    """El texto como se ve: los pedazos de un mismo renglón juntos y de izquierda a derecha.
+
+    pdfium lo da en el orden en que el programa que armó el PDF lo escribió, y hay tablas escritas por
+    columnas: ahí el código o el precio sale lejos de su producto. " | " marca un hueco grande.
+    """
+    import pypdfium2 as pdfium
+
+    crudo = tp.get_text_range()
+    if tp.count_chars() != len(crudo):  # sin una posición por letra no se puede ordenar
+        return crudo
+    pedazos, actual, caja = [], None, None  # [texto, izquierda, abajo, derecha, arriba]
+    for i, letra in enumerate(crudo):
+        if letra in "\r\n":
+            actual = None
+            continue
+        if letra.isspace():
+            if actual:
+                actual[0] += " "
+            continue
+        anterior, caja = caja, tp.get_charbox(i, loose=True)
+        izq, abajo, der, arriba = caja
+        girada = 0.1 < pdfium.raw.FPDFText_GetCharAngle(tp, i) < 6.18  # texto vertical o en curva: se deja como viene
+        if actual and (girada or caja == anterior):  # las letras de una ligadura ("fl") comparten la caja
+            actual[0] += letra
+        elif actual and -(arriba - abajo) / 2 < izq - actual[3] < arriba - abajo:
+            actual[0] += letra
+            actual[1:] = [min(actual[1], izq), min(actual[2], abajo), max(actual[3], der), max(actual[4], arriba)]
+        else:
+            actual = [letra, izq, abajo, der, arriba]
+            pedazos.append(actual)
+    renglones = []  # (centro, alto, pedazos)
+    for p in sorted(pedazos, key=lambda p: -(p[2] + p[4])):
+        centro, alto = (p[2] + p[4]) / 2, p[4] - p[2]
+        if renglones and renglones[-1][0] - centro < 0.4 * min(alto, renglones[-1][1]):
+            renglones[-1][2].append(p)
+        else:
+            renglones.append((centro, alto, [p]))
+    return "\n".join(" | ".join(p[0].strip() for p in sorted(r[2], key=lambda p: p[1])) for r in renglones)
+
+
+def imagenes(datos: bytes, pedidas: list[tuple[int, int]], zona: str) -> dict:
+    """`pedidas`: (página, máximo de caracteres en base64)."""
     es_pdf = b"%PDF-" in datos[:1024]
     original = abrir_pdf(datos) if es_pdf else abrir_imagen(datos)
-    salida = []
-    for numero in numeros:
+    salida, inicio = [], time.monotonic()
+    for numero, maximo in pedidas:
+        if salida and time.monotonic() - inicio > SIN_EMPEZAR_OTRA_S:
+            break
+        # Se dibuja una sola vez, en grande: una página con fotos pesadas tarda varios segundos.
+        grande = dibujar(original[numero - 1] if es_pdf else original, zona, LADOS[0], es_pdf)
         for lado in LADOS:
-            imagen = dibujar(original[numero - 1] if es_pdf else original, zona, lado, es_pdf)
+            imagen = grande.copy()
+            imagen.thumbnail((lado, lado))
             if entra := comprimir(imagen, maximo):
                 break
         else:
@@ -142,7 +191,7 @@ def main() -> None:
     datos = sys.stdin.buffer.read()
     try:
         r = textos(datos) if pedido["accion"] == "textos" else imagenes(
-            datos, pedido["paginas"], pedido["zona"], pedido["maximo"])  # fmt: skip
+            datos, pedido["paginas"], pedido["zona"])  # fmt: skip
     except Ilegible as e:
         r = {"error": e.args[0]}
     except MemoryError:

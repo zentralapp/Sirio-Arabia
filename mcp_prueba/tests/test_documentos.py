@@ -132,14 +132,112 @@ def test_un_texto_sin_tabla_de_caracteres_cuenta_como_escaneo():
 
 
 def test_se_avisa_si_el_texto_de_una_pagina_se_corta(leer, subir, empresa, monkeypatch):
-    crudo = {"texto": "palabra " * 10, "cortada": True, "imagenes": False, "solo_texto": False}
+    crudo = {"texto": "palabra " * 10, "cortada": True, "imagenes": False, "solo_texto": True}
     monkeypatch.setattr(doc, "_lector", lambda *_, **__: {"total": 900, "paginas": [crudo]})
     subir(empresa, b"x")
     r, _ = leer()
     assert r.paginas[0].cortada and "texto cortado" in r.aviso and "primeras 1 páginas" in r.aviso
 
 
+def dibujar_pdf(dibujo) -> bytes:
+    from reportlab.pdfgen.canvas import Canvas
+
+    salida = io.BytesIO()
+    c = Canvas(salida, pagesize=(600, 800))
+    dibujo(c)
+    c.showPage()
+    c.save()
+    return salida.getvalue()
+
+
+def test_una_tabla_escrita_por_columnas_no_separa_el_precio(leer, subir, empresa):
+    def dibujo(c):
+        for x, celdas in ((400, ("$ 30,00", "$ 20,00", "$ 10,00")), (50, ("Lavandina", "Jabón", "Esponja"))):
+            for i, celda in enumerate(celdas):
+                c.drawString(x, 700 - 20 * i, celda)
+
+    subir(empresa, dibujar_pdf(dibujo))
+    assert leer()[0].paginas[0].texto.splitlines() == [
+        "Lavandina | $ 30,00", "Jabón | $ 20,00", "Esponja | $ 10,00"]  # fmt: skip
+
+
+def test_el_texto_girado_no_sale_letra_por_letra(leer, subir, empresa):
+    def dibujo(c):
+        for i in range(8):
+            c.drawString(50, 700 - 14 * i, f"Producto {i}")
+        c.translate(300, 600)
+        c.rotate(90)
+        c.drawString(0, 0, "OFERTA DEL MES")
+
+    subir(empresa, dibujar_pdf(dibujo))
+    texto = leer()[0].paginas[0].texto
+    assert "OFERTA DEL MES" in texto and all(f"Producto {i}" in texto for i in range(8))
+
+
+def test_una_ligadura_no_parte_la_palabra(monkeypatch):
+    import pypdfium2 as pdfium
+
+    import lector
+
+    class Texto:
+        cajas = [(0, 0, 8, 16), (8, 0, 17, 16), (8, 0, 17, 16), (17, 0, 25, 16)]
+
+        def get_text_range(self):
+            return "aflo"
+
+        def count_chars(self):
+            return 4
+
+        def get_charbox(self, i, loose):
+            return self.cajas[i]
+
+    monkeypatch.setattr(pdfium.raw, "FPDFText_GetCharAngle", lambda *_: 0.0)
+    assert lector.por_renglones(Texto()) == "aflo"
+
+
 # ---------------------------------------------------------------- imágenes
+
+
+def folleto(c):
+    """El nombre está dibujado; como texto solo hay datos del embalaje."""
+    from reportlab.lib.utils import ImageReader
+
+    c.drawImage(ImageReader(io.BytesIO(foto(800, 600))), 0, 200, 600, 450)
+    c.drawString(50, 100, "Pack por 12 unidades, bulto de 6 packs, pallet de 200")
+
+
+def test_un_folleto_va_con_texto_e_imagen(leer, subir, empresa):
+    subir(empresa, dibujar_pdf(folleto))
+    r, [(pagina, _, datos)] = leer()
+    assert pagina == 1 and "Pack por 12" in r.paginas[0].texto and len(datos) <= doc.MAX_IMAGEN_CON_TEXTO
+    assert "solo en la imagen" in r.aviso
+    r, imagenes = leer(buscar="lista escaneada")
+    assert (r.paginas, imagenes) == ([], []) and "partes dibujadas donde no se buscó" in r.aviso
+    r, [_] = leer(ver="imagen")
+    assert r.paginas[0].texto is None
+
+
+def test_una_pagina_que_no_se_puede_dibujar_no_tapa_el_resto(leer, subir, empresa, monkeypatch):
+    real = doc._lector
+
+    def falla_la_1(contenido, **pedido):
+        if any(n == 1 for n, _ in pedido.get("paginas", [])):
+            raise ErrorDeUso("tiempo")
+        return real(contenido, **pedido)
+
+    monkeypatch.setattr(doc, "_lector", falla_la_1)
+    subir(empresa, pdf(foto(), foto()))
+    r, imagenes = leer()
+    assert imagenes == [] and "página 1 no se pudo ver" in r.aviso and r.siguiente_pagina == 2
+    assert [n for n, *_ in leer(desde=2)[1]] == [2]
+
+
+def test_si_dibujar_tarda_van_las_que_estan(monkeypatch):
+    import lector
+
+    monkeypatch.setattr(lector, "SIN_EMPEZAR_OTRA_S", -1)
+    r = lector.imagenes(pdf(foto(), foto()), [(1, 90_000), (2, 90_000)], "completa")
+    assert [i["pagina"] for i in r["imagenes"]] == [1]
 
 
 def test_un_escaneo_va_como_imagen(leer, subir, empresa):
