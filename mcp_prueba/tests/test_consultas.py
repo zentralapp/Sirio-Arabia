@@ -661,6 +661,7 @@ COLUMNAS = {
     "plazo_pago_dias plazo_usual forma_pago pedido_estandar_recomendado nota_pedido notas "
     "tiene_cuenta_bancaria",
     "empresa_catalogo": "empresa_id archivo subido bytes contenido",
+    "empresa_catalogo_documento": "documento_id empresa_id tipo subido bytes contenido",
     "empresa_documento": "empresa_id categoria subido",
     "pago": "pago_id pedido_id es_nota_credito forma monto fecha cargado nota tiene_adjunto",
     "pedido": "pedido_id cliente_id razon_social fantasia cliente_archivado empresa_id empresa marca "

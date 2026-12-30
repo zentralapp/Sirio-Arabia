@@ -2,18 +2,20 @@
 
 import os
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Annotated, Any
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from psycopg import Connection
 from pydantic import BaseModel, Field, ValidationError
 
+import documentos as doc
 import fichas
 import movimientos as mov
-from comun import LIMITE_DEFECTO, LIMITE_MAXIMO, ErrorDeUso, Momento
+from comun import LIMITE_DEFECTO, LIMITE_MAXIMO, ErrorDeUso, Momento, validar_opcion
 from datos import conectar
 from reporte import TZ
 
@@ -86,13 +88,31 @@ def resultado(modelo: BaseModel) -> CallToolResult:
     )
 
 
-def responder(nombre: str, consulta: Callable[..., BaseModel], *args: Any, **kwargs: Any) -> CallToolResult:
-    """Corre la consulta y deja en el log la hora y, si falla, el tipo de error; nunca parámetros."""
+def resultado_con_imagenes(modelo: BaseModel, imagenes: list[tuple[int, str, str]]) -> CallToolResult:
+    """Sin structuredContent: ahí no entran imágenes, y hay clientes que con él ignoran lo demás."""
+    contenido: list = [TextContent(type="text", text=modelo.model_dump_json())]
+    for pagina, tipo, datos in imagenes:
+        contenido += [
+            TextContent(type="text", text=f"Página {pagina}:"),
+            ImageContent(type="image", data=datos, mime_type=tipo),
+        ]
+    return CallToolResult(content=contenido)
+
+
+def responder(
+    nombre: str, consulta: Callable, *args: Any, turno=nullcontext, despues: Callable = resultado, **kwargs: Any
+) -> CallToolResult:
+    """Corre la consulta y deja en el log la hora y, si falla, el tipo de error; nunca parámetros.
+
+    `despues` arma el resultado con la conexión ya cerrada.
+    """
     momento = Momento(datetime.now(TZ))
     marca = f"{momento.ahora.isoformat(timespec='seconds')} tool={nombre}"
     try:
-        with conectar(os.environ[VARIABLE_BASE]) as conn:
-            respuesta = consulta(conn, momento, *args, **kwargs)
+        with turno():
+            with conectar(os.environ[VARIABLE_BASE]) as conn:
+                respuesta = consulta(conn, momento, *args, **kwargs)
+            armado = despues(respuesta)
     except ErrorDeUso as e:
         print(f"{marca} rechazado", flush=True)
         raise ToolError(str(e)) from None
@@ -101,7 +121,7 @@ def responder(nombre: str, consulta: Callable[..., BaseModel], *args: Any, **kwa
         print(f"{marca} error={type(e).__name__} sqlstate={codigo}", flush=True)
         raise ToolError(ERROR_CONSULTA) from None
     print(marca, flush=True)
-    return resultado(respuesta)
+    return armado
 
 
 # ---------------------------------------------------------------- parámetros
@@ -174,8 +194,8 @@ def registrar(mcp: MCPServer) -> None:
         "Buscar empresas",
         "Lista las empresas representadas con demora estimada de entrega, plazo y forma de pago, "
         "cuántos clientes trabajan con cada una y qué catálogo tienen. planilla no_legible: está "
-        "cargada, pero no se lee desde acá. catalogos_en_documentos: se ven solo en la app; no digas que "
-        "falta el catálogo.",
+        "cargada, pero no se lee desde acá. catalogos_en_documentos: PDF o imágenes, se leen con "
+        "leer_catalogo.",
     )
     def buscar_empresas(
         buscar: Annotated[str | None, Field(description="Parte del nombre o marca; vacío: todas")] = None,
@@ -206,8 +226,8 @@ def registrar(mcp: MCPServer) -> None:
         "Productos y precios de una empresa, tal como están en la planilla (Excel o CSV) que se subió a "
         "la app. Cada archivo tiene sus propias columnas: miralas antes de decir cuál es el precio, y "
         "decí de qué fecha es la planilla. Con buscar, trae solo las filas que tienen todas esas "
-        "palabras. Si no hay planilla puede haber catálogos como documento, que se ven solo en la app: "
-        "mirá el aviso. No hay relación entre estas filas y los pedidos.",
+        "palabras. Si no hay planilla, puede haber catálogos en PDF o imagen: usá leer_catalogo. No hay "
+        "relación entre estas filas y los pedidos.",
     )
     def catalogo_empresa(
         empresa: Empresa = None,
@@ -218,6 +238,32 @@ def registrar(mcp: MCPServer) -> None:
     ) -> CallToolResult:
         return responder("catalogo_empresa", fichas.catalogo_empresa, empresa, empresa_id, buscar, limite,
                          desde_fila)  # fmt: skip
+
+    @herramienta(
+        "Leer un catálogo en PDF o imagen",
+        "Catálogo de una empresa subido como documento, por páginas: el texto, la página "
+        "como imagen (escaneos) o las dos cosas (folletos). Si hay varios, devuelve la lista: elegí con catalogo_id. Seguí con "
+        "desde_pagina=siguiente_pagina. Si los renglones de una tabla salen mezclados, mirala con "
+        "ver=imagen antes de dar un precio.",
+    )
+    def leer_catalogo(
+        empresa: Empresa = None,
+        empresa_id: EmpresaId = None,
+        catalogo_id: Annotated[int | None, Field(description="De la lista catalogos")] = None,
+        buscar: Annotated[str | None, Field(description="Solo páginas con todas estas palabras")] = None,
+        desde_pagina: Annotated[int, Field(description="Desde 1", ge=1, le=100_000)] = 1,
+        ver: Annotated[str, _opciones("imagen: también las que tienen texto", doc.VISTAS)] = "auto",
+        zona: Annotated[str, _opciones("Media página se ve más grande", doc.ZONAS)] = "completa",
+    ) -> CallToolResult:
+        def armar(pedido):
+            return resultado_con_imagenes(*doc.armar(pedido, buscar, desde_pagina, ver, zona))
+
+        def consultar(conn, momento):
+            validar_opcion("ver", ver, doc.VISTAS)
+            validar_opcion("zona", zona, doc.ZONAS)
+            return doc.buscar_documento(conn, momento, empresa, empresa_id, catalogo_id)
+
+        return responder("leer_catalogo", consultar, turno=doc.turno, despues=armar)
 
     @herramienta(
         "Pedidos",

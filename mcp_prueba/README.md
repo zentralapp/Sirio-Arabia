@@ -1,6 +1,6 @@
 # Servidor MCP de Sirio Arabia
 
-Conector de solo lectura para Claude Duet: el reporte del día y diez herramientas para consultar
+Conector de solo lectura para Claude Duet: el reporte del día y once herramientas para consultar
 clientes, empresas, catálogos, pedidos, deudas y el calendario. Ninguna crea, modifica ni borra.
 
 - **Muestra datos reales** de la base de la app, de todos los vendedores: quien tenga el token ve
@@ -18,7 +18,8 @@ clientes, empresas, catálogos, pedidos, deudas y el calendario. Ninguna crea, m
 | `ficha_cliente` | Legajo, plazo con cada empresa, contactos, entregas y resumen de deudas | `cliente` o `cliente_id` |
 | `buscar_empresas` | Demora, plazo, forma de pago, cantidad de clientes y qué catálogo hay | `buscar`, `incluir_archivadas` |
 | `ficha_empresa` | Legajo y sus clientes, con plazo y última compra | `empresa` o `empresa_id` |
-| `catalogo_empresa` | Filas de la planilla de productos, con sus columnas originales; si hay catálogos como documento, cuántos | `empresa` o `empresa_id`, `buscar` |
+| `catalogo_empresa` | Filas de la planilla de productos, con sus columnas originales | `empresa` o `empresa_id`, `buscar` |
+| `leer_catalogo` | Catálogos en PDF o imagen, por páginas: el texto, o la página como imagen | `empresa` o `empresa_id`, `catalogo_id`, `buscar`, `ver`, `zona` |
 | `listar_pedidos` | Fechas, productos, importe y estado | cliente, empresa, `desde`, `hasta`, `estado_entrega` |
 | `detalle_pedido` | Un pedido, el origen de su vencimiento y todos sus pagos | `pedido_id` |
 | `listar_deudas` | Monto, saldo, vencimiento y pagos | `situacion`, cliente, empresa, `vence_*`, `cobro_*` |
@@ -49,7 +50,23 @@ se exponen usuarios de la app, quién anuló un pago, direcciones de archivos, n
 contactos ni datos de cuentas bancarias (solo si están cargados).
 
 **Catálogo.** Se lee de `company_product_sheet.data`, donde la app guarda el archivo. Acepta `.xlsx` y
-`.csv`; un `.xls` hay que volver a subirlo. Los PDF de catálogo solo se cuentan.
+`.csv`; un `.xls` hay que volver a subirlo. Los catálogos en PDF o imagen van por
+`leer_catalogo`.
+
+**Catálogo en PDF o imagen.** Sale de la vista `mcp.empresa_catalogo_documento`, que solo tiene la
+categoría `CATALOGO` de empresas activas; las demás categorías (constancias, cuentas bancarias) no se
+pueden abrir. Cada archivo se abre en un proceso aparte (`lector.py`), sin el token ni la URL de la base.
+
+- Las páginas con texto van como texto, ordenado por renglones como se ve (` | ` separa columnas); los
+  escaneos, como imagen reducida (PNG de 8 grises si entra; si no, JPEG). Un folleto, con poco texto y
+  algo dibujado, lleva las dos cosas: el nombre del producto suele estar solo en el dibujo. No hay OCR: el número de un
+  escaneo lo lee Claude mirando la imagen, y `buscar` no encuentra nada en esas páginas.
+- Límites: archivo de 30 MB, 400 páginas, 60 megapíxeles, 1 GB de memoria, 45 segundos por paso y dos
+  lecturas a la vez. Si se pasa, está dañado o tiene contraseña, responde con un aviso.
+- Por respuesta: unos 60.000 caracteres de texto, o hasta 110.000 de imágenes (de una a tres páginas) y
+  25.000 de texto. `siguiente_pagina` dice por dónde seguir.
+- No lleva `structuredContent`: ahí no entran imágenes. Claude documenta que admite imágenes en los
+  resultados, pero no dice qué hace Duet: hay que probarlo con un escaneo después de publicar.
 
 ## Reglas de `reporte_del_dia`
 
@@ -105,7 +122,7 @@ En bash, desde la raíz del repo. `URL_ADMIN` es la URL de la base con el rol du
 cargala sin escribirla en el comando: `read -rs URL_ADMIN`.
 
 **Si ya está andando la versión con solo `reporte_del_dia`**, alcanza con los pasos 1, 4 y 5, en ese
-orden: el rol, la contraseña, el token y las variables no cambian. El servidor viejo sigue andando con
+orden (también para sumar `leer_catalogo`): el rol, la contraseña, el token y las variables no cambian. El servidor viejo sigue andando con
 las vistas nuevas. Al final, en Claude, actualizar el conector para que vea las herramientas y revisar
 que ninguna haya quedado en "Always ask".
 
@@ -190,7 +207,7 @@ real se acerca, hay que dividir el reporte en partes.
 Las demás herramientas cortan la página a unos 55.000 caracteres por copia, aunque se pida un `limite`
 mayor, y `siguiente` dice por dónde seguir. Con datos de prueba, 25 pedidos o deudas ocupan unos 13.000.
 
-La lista de herramientas (`tools/list`) ocupa unos 20.000 caracteres y un test le pone un tope de 22.000:
+La lista de herramientas (`tools/list`) ocupa unos 21.500 caracteres y un test le pone un tope de 22.000:
 Claude puede cargarla en cada conversación. Por eso las consultas no publican esquema de salida.
 
 ## Migraciones de la app
