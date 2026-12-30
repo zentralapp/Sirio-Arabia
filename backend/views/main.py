@@ -3284,6 +3284,40 @@ def _crear_cobranza(o, lg=None) -> Collection:
 
 
 
+def _mismo_monto(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    return abs(float(a) - float(b)) < 0.005
+
+
+def _sincronizar_monto_cobranza(coll, monto) -> bool:
+    """Lleva a la cobranza el monto nuevo del pedido, salvo que eso cambie si está cobrada.
+
+    No la toca si ya se marcó cobrada, si los pagos ya cubrían el monto que tenía o si pasarían a
+    cubrir el nuevo (también si queda sin monto): eso lo decide una persona desde Deudas. Con un
+    pago parcial que sigue siendo parcial, sí. Devuelve si la actualizó.
+    """
+    if coll is None or coll.fecha_cobro_efectiva is not None:
+        return False
+    aplicado = float(
+        db.session.query(func.coalesce(func.sum(func.abs(CollectionPayment.amount)), 0))
+        .filter(CollectionPayment.order_id == coll.order_id)
+        .filter(CollectionPayment.kind.in_(("PAYMENT", "CREDIT_NOTE")))
+        .filter(CollectionPayment.voided_at.is_(None))
+        .scalar()
+    )
+    if aplicado > 0 and (
+        _deuda_saldada(float(coll.monto or 0), aplicado, 0)
+        or _deuda_saldada(float(monto or 0), aplicado, 0) is not False
+    ):
+        return False
+    coll.monto = monto
+    return True
+
+
+
+
+
 def _sync_entrega_desde_cobro(coll, lg=None):
 
     """Fuente unica de verdad: si la cobranza esta cobrada, la entrega se da por realizada.
@@ -11073,6 +11107,11 @@ def pedidos_create():
 
         # Al editar, un monto sin tocar no viene en el form: queda el que estaba.
         if precio_final_raw is not None:
+            # La cobranza cambia solo si cambió el monto que mostraba el formulario.
+            lg = order.logistics
+            mostrado = lg.precio if lg is not None and lg.precio is not None else order.precio_final
+            if not _mismo_monto(mostrado, precio_final):
+                _sincronizar_monto_cobranza(order.collection, precio_final)
             order.precio_final = precio_final
 
         order.forma_pago = forma_pago_enum
@@ -11484,7 +11523,12 @@ def status_mark_entregado(order_id: int):
 
         coll.fecha_pago_estimada = logistics.fecha_entrega_efectiva + timedelta(days=plazo_days)
 
-        coll.monto = logistics.precio
+        # Un precio vacío o en 0 no borra el monto que ya tenía la cobranza.
+        if logistics.precio and coll.monto:
+            if not _mismo_monto(coll.monto, logistics.precio):
+                _sincronizar_monto_cobranza(coll, logistics.precio)
+        elif logistics.precio or coll.monto is None:
+            coll.monto = logistics.precio
 
         coll.forma_pago = logistics.forma_pago
 

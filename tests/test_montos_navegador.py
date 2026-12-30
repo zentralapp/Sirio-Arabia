@@ -146,11 +146,6 @@ class PedidoEditado:
     def __init__(self, page, ids):
         self.page, self.oid = page, ids.guardada
 
-    @staticmethod
-    def guardado(valor):
-        """Editar un pedido nunca actualizo el monto de su cobranza: queda el que tenia."""
-        return (float(valor), float(valor), 777)
-
     def abrir(self):
         self.page.goto(f"/pedidos?order_id={self.oid}")
         self.campo = self.page.locator("#pedido_precio")
