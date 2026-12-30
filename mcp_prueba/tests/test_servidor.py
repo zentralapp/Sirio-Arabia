@@ -167,6 +167,7 @@ CONSULTAS = {
     "buscar_empresas": {},
     "ficha_empresa": {"empresa_id": 1},
     "catalogo_empresa": {"empresa": "emp"},
+    "leer_catalogo": {"empresa": "emp"},
     "listar_pedidos": {"cliente_id": 1, "limite": 5},
     "detalle_pedido": {"pedido_id": 1},
     "listar_deudas": {"situacion": "vencidas"},
@@ -243,14 +244,31 @@ def test_cada_consulta_por_un_cliente_real(servidor, una_deuda, nombre):
     assert all(p.get("description") for p in herramienta.input_schema["properties"].values())
 
     assert not resultado.is_error, resultado.content
-    datos = resultado.structured_content
     [copia] = resultado.content
-    assert json.loads(copia.text) == datos
+    datos = json.loads(copia.text)
+    # leer_catalogo puede traer imágenes, que no entran en structuredContent.
+    assert resultado.structured_content == (None if nombre == "leer_catalogo" else datos)
     assert herramienta.output_schema is None
     assert datos["aviso"].startswith("Datos reales de la app, solo lectura.")
     texto = log.read_text()
     assert f"{datos['generated_at']} tool={nombre}" in texto
     assert "Razón Secreta" not in texto and "RAZON" not in texto
+
+
+def test_leer_catalogo_manda_la_imagen(servidor, una_deuda, sesion):
+    from backend.models import CompanyDocument
+    from test_documentos import foto
+
+    sesion.add(CompanyDocument(company_id=1, category="CATALOGO", filename="secreto.jpg", filepath="",
+                               data=foto(), mimetype="image/jpeg"))  # fmt: skip
+    sesion.commit()
+    url, log = servidor
+    _, resultado = usar(url, "leer_catalogo", {"empresa": "emp"})
+    texto, titulo, imagen = resultado.content
+    assert not resultado.is_error and resultado.structured_content is None
+    assert json.loads(texto.text)["paginas_total"] == 1 and titulo.text == "Página 1:"
+    assert (imagen.type, imagen.mime_type) == ("image", "image/png") and imagen.data.startswith("iVBOR")
+    assert "secreto" not in log.read_text() + texto.text
 
 
 @pytest.mark.parametrize(
@@ -259,6 +277,8 @@ def test_cada_consulta_por_un_cliente_real(servidor, una_deuda, nombre):
         ("listar_deudas", {"client": "x"}, "parámetros que no existen. Los válidos son: situacion, cliente"),
         ("listar_deudas", {"situacion": "impagas"}, "Opciones: abiertas, pendientes"),
         ("listar_deudas", {"limite": "muchas"}, "no corresponde: limite."),
+        ("leer_catalogo", {"empresa": "emp", "ver": "todo"}, "Opciones: auto, imagen"),
+        ("leer_catalogo", {"empresa": "emp", "desde_pagina": 0}, "no corresponde: desde_pagina."),
         ("detalle_pedido", {}, "no corresponde: pedido_id."),
         ("detalle_pedido", {"pedido_id": 10**12}, "no corresponde: pedido_id."),
         ("ficha_cliente", {"cliente_id": 10**30}, "No existe cliente"),

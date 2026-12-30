@@ -44,6 +44,7 @@ DROP VIEW IF EXISTS mcp.cliente_documento;
 DROP VIEW IF EXISTS mcp.empresa;
 DROP VIEW IF EXISTS mcp.empresa_documento;
 DROP VIEW IF EXISTS mcp.empresa_catalogo;
+DROP VIEW IF EXISTS mcp.empresa_catalogo_documento;
 DROP VIEW IF EXISTS mcp.pedido;
 DROP VIEW IF EXISTS mcp.pago;
 
@@ -179,7 +180,7 @@ SELECT
     EXTRACT(DAY FROM b.fecha)::int AS cumple_dia
 FROM public.client_birthday b;
 
--- De los documentos, solo qué hay y desde cuándo: ni el nombre del archivo ni su dirección.
+-- De los documentos en general, solo qué hay y desde cuándo: ni el nombre del archivo ni su dirección.
 CREATE VIEW mcp.cliente_documento WITH (security_barrier = true) AS
 SELECT d.client_id AS cliente_id, d.category AS categoria, d.uploaded_at::date AS subido
 FROM public.client_document d;
@@ -198,6 +199,25 @@ SELECT DISTINCT ON (s.company_id)
     s.data AS contenido
 FROM public.company_product_sheet s
 ORDER BY s.company_id, s.uploaded_at DESC, s.id DESC;
+
+-- Los catálogos subidos como documento, con su contenido. Es la única categoría de company_document
+-- que se puede abrir: el filtro va acá, así el rol no llega a las demás (constancias, cuentas
+-- bancarias) ni a las de empresas archivadas. Sin el nombre del archivo ni su dirección.
+CREATE VIEW mcp.empresa_catalogo_documento WITH (security_barrier = true) AS
+SELECT
+    d.id AS documento_id,
+    d.company_id AS empresa_id,
+    CASE
+        WHEN lower(d.mimetype) = 'application/pdf' THEN 'pdf'
+        WHEN lower(d.mimetype) LIKE 'image/%' THEN 'imagen'
+        ELSE 'otro'
+    END AS tipo,
+    d.uploaded_at::date AS subido,
+    COALESCE(octet_length(d.data), 0) AS bytes,
+    d.data AS contenido
+FROM public.company_document d
+JOIN public.company e ON e.id = d.company_id
+WHERE d.category = 'CATALOGO' AND NOT e.archived;
 
 -- ------------------------------------------------------------------ pedidos y pagos
 -- Todos los pedidos no eliminados, cobrados o no. Mismo vencimiento y saldo que deuda_abierta.
@@ -306,6 +326,7 @@ GRANT SELECT ON
     mcp.empresa,
     mcp.empresa_documento,
     mcp.empresa_catalogo,
+    mcp.empresa_catalogo_documento,
     mcp.pedido,
     mcp.pago
 TO mcp_reader;
@@ -325,6 +346,7 @@ DECLARE
         'mcp.empresa',
         'mcp.empresa_documento',
         'mcp.empresa_catalogo',
+        'mcp.empresa_catalogo_documento',
         'mcp.pedido',
         'mcp.pago'
     ]::regclass[];

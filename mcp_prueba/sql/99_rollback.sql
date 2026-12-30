@@ -19,6 +19,7 @@ DROP VIEW IF EXISTS mcp.cliente_documento;
 DROP VIEW IF EXISTS mcp.empresa;
 DROP VIEW IF EXISTS mcp.empresa_documento;
 DROP VIEW IF EXISTS mcp.empresa_catalogo;
+DROP VIEW IF EXISTS mcp.empresa_catalogo_documento;
 DROP VIEW IF EXISTS mcp.pedido;
 DROP VIEW IF EXISTS mcp.pago;
 -- Sin CASCADE: si alguien agregó otra cosa al esquema, frena en vez de borrarla.

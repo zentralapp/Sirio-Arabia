@@ -124,7 +124,7 @@ class FichaCliente(Respuesta):
 
 class EstadoCatalogo(BaseModel):
     planilla: str = Field(description="legible, no_legible (cargada, pero no se puede leer desde acá) o no_hay")
-    catalogos_en_documentos: int = Field(description="Archivos de catálogo: se ven solo en la app")
+    catalogos_en_documentos: int = Field(description="Catálogos en PDF o imagen: se leen con leer_catalogo")
 
 
 class EmpresaResumen(EstadoCatalogo):
@@ -410,8 +410,7 @@ def _aviso_documentos(cantidad: int) -> str | None:
     if not cantidad:
         return None
     return (
-        f"Tiene {cantidad} catálogo{'s' if cantidad > 1 else ''} como documento: se ve en la app, "
-        "desde acá no se puede abrir."
+        f"Tiene {cantidad} catálogo{'s' if cantidad > 1 else ''} como documento: para leerlo usá leer_catalogo."
     )
 
 
@@ -544,7 +543,7 @@ def catalogo_empresa(
     columnas, filas, avisos = [], [], []
     if planilla is None:
         avisos.append(
-            "Esta empresa no tiene planilla de productos: desde acá no hay productos ni precios para leer."
+            "Esta empresa no tiene planilla de productos."
             if en_documentos
             else "Esta empresa no tiene planilla de productos ni catálogo en documentos: no hay nada cargado."
         )
