@@ -3243,6 +3243,81 @@ def _deuda_saldada(base_monto: float, total_paid: float, total_credit: float):
 
 
 
+def _vincular_por_pedido(client_id: int, company_id: int, nuevo: bool) -> ClientCompanyLink:
+    """Deja el vínculo cliente-empresa acorde al pedido (no hace commit) y lo devuelve.
+
+    Un pedido nuevo es la prueba de que hoy trabajan: queda en TRABAJA esté como esté. Editar uno
+    viejo no lo es, así que ahí no se reactiva un TRABAJABA (el pase automático de los 90 días,
+    _refresh_link_statuses_by_last_order, lo desharía igual).
+    """
+    link = ClientCompanyLink.query.filter_by(client_id=client_id, company_id=company_id).first()
+    if link is None:
+        link = ClientCompanyLink(client_id=client_id, company_id=company_id, status=RelationStatus.TRABAJA,
+                                 comprobante_tipo="FACTURA")
+        db.session.add(link)
+    elif nuevo or link.status == RelationStatus.A_INCORPORAR:
+        link.status = RelationStatus.TRABAJA
+    return link
+
+
+
+
+
+def _crear_cobranza(o, lg=None) -> Collection:
+    """Cobranza inicial de un pedido que todavía no tiene (no hace commit).
+
+    La usan el alta del pedido y, como respaldo, /deudas. Solo copia lo que ya se sabe: el monto
+    (el primero mayor a cero) y la entrega efectiva si logística ya la tiene. El vencimiento no se
+    guarda: sale de la entrega + el plazo (backend/models.py).
+    """
+    montos = [v for v in (o.precio_final, getattr(lg, "precio", None)) if v is not None]
+    coll = Collection(
+        order_id=o.id,
+        owner_user_id=_effective_user_id(),
+        monto=next((v for v in montos if v > 0), montos[0] if montos else None),
+        fecha_entrega_efectiva=getattr(lg, "fecha_entrega_efectiva", None),
+    )
+    db.session.add(coll)
+    return coll
+
+
+
+
+
+def _mismo_monto(a, b) -> bool:
+    if a is None or b is None:
+        return a is b
+    return abs(float(a) - float(b)) < 0.005
+
+
+def _sincronizar_monto_cobranza(coll, monto) -> bool:
+    """Lleva a la cobranza el monto nuevo del pedido, salvo que eso cambie si está cobrada.
+
+    No la toca si ya se marcó cobrada, si los pagos ya cubrían el monto que tenía o si pasarían a
+    cubrir el nuevo (también si queda sin monto): eso lo decide una persona desde Deudas. Con un
+    pago parcial que sigue siendo parcial, sí. Devuelve si la actualizó.
+    """
+    if coll is None or coll.fecha_cobro_efectiva is not None:
+        return False
+    aplicado = float(
+        db.session.query(func.coalesce(func.sum(func.abs(CollectionPayment.amount)), 0))
+        .filter(CollectionPayment.order_id == coll.order_id)
+        .filter(CollectionPayment.kind.in_(("PAYMENT", "CREDIT_NOTE")))
+        .filter(CollectionPayment.voided_at.is_(None))
+        .scalar()
+    )
+    if aplicado > 0 and (
+        _deuda_saldada(float(coll.monto or 0), aplicado, 0)
+        or _deuda_saldada(float(monto or 0), aplicado, 0) is not False
+    ):
+        return False
+    coll.monto = monto
+    return True
+
+
+
+
+
 def _sync_entrega_desde_cobro(coll, lg=None):
 
     """Fuente unica de verdad: si la cobranza esta cobrada, la entrega se da por realizada.
@@ -11032,6 +11107,11 @@ def pedidos_create():
 
         # Al editar, un monto sin tocar no viene en el form: queda el que estaba.
         if precio_final_raw is not None:
+            # La cobranza cambia solo si cambió el monto que mostraba el formulario.
+            lg = order.logistics
+            mostrado = lg.precio if lg is not None and lg.precio is not None else order.precio_final
+            if not _mismo_monto(mostrado, precio_final):
+                _sincronizar_monto_cobranza(order.collection, precio_final)
             order.precio_final = precio_final
 
         order.forma_pago = forma_pago_enum
@@ -11074,37 +11154,7 @@ def pedidos_create():
 
 
 
-    # Regla: al crear pedido, si la relación estaba A_INCORPORAR pasa a TRABAJA
-
-    try:
-
-        link = ClientCompanyLink.query.filter_by(client_id=client.id, company_id=company.id).first()
-
-        if not link:
-
-            link = ClientCompanyLink(
-
-                client_id=client.id,
-
-                company_id=company.id,
-
-                status=RelationStatus.TRABAJA,
-
-                comprobante_tipo="FACTURA",
-
-            )
-
-            db.session.add(link)
-
-        if link.status == RelationStatus.A_INCORPORAR:
-
-            link.status = RelationStatus.TRABAJA
-
-        link.plazo_pago_dias = plazo_pago_dias
-
-    except Exception:
-
-        db.session.rollback()
+    _vincular_por_pedido(client.id, company.id, nuevo=not order_id).plazo_pago_dias = plazo_pago_dias
 
 
 
@@ -11164,6 +11214,10 @@ def pedidos_create():
                                     precio=order.precio_final, forma_pago=order.forma_pago, forma_pago_detalle=order.forma_pago_detalle)
 
         db.session.add(logistics)
+
+    if not order_id:
+
+        _crear_cobranza(order, logistics)
 
     files = request.files.getlist("attachments")
 
@@ -11469,7 +11523,12 @@ def status_mark_entregado(order_id: int):
 
         coll.fecha_pago_estimada = logistics.fecha_entrega_efectiva + timedelta(days=plazo_days)
 
-        coll.monto = logistics.precio
+        # Un precio vacío o en 0 no borra el monto que ya tenía la cobranza.
+        if logistics.precio and coll.monto:
+            if not _mismo_monto(coll.monto, logistics.precio):
+                _sincronizar_monto_cobranza(coll, logistics.precio)
+        elif logistics.precio or coll.monto is None:
+            coll.monto = logistics.precio
 
         coll.forma_pago = logistics.forma_pago
 
@@ -11569,6 +11628,11 @@ def status_update(order_id: int):
         if forma_pago_raw is not None:
 
             coll.forma_pago = forma_pago
+
+        elif fecha_entrega_efectiva_raw and not (coll.forma_pago or coll.forma_pago_detalle):
+
+            # Al entregar, la cobranza toma la forma de pago del pedido, como en /entregar.
+            coll.forma_pago = logistics.forma_pago
 
         if fecha_entrega_efectiva_present:
 
@@ -12075,9 +12139,8 @@ def deudas_pendientes():
 
 
 
-    # Incluir pedidos SIN entrega efectiva también en Deudas (aunque no exista Collection todavía).
-
-    # No setear entrega efectiva: solo crear Collection mínima para que aparezca en la tabla.
+    # Respaldo: la cobranza nace con el pedido, pero los viejos pueden no tenerla. Se crea acá,
+    # estén entregados o no, para que aparezcan en la tabla.
 
     try:
 
@@ -12087,13 +12150,9 @@ def deudas_pendientes():
 
             .outerjoin(Collection, Collection.order_id == Order.id)
 
-            .outerjoin(LogisticsStatus, LogisticsStatus.order_id == Order.id)
-
             .filter(Order.deleted_at.is_(None))
 
             .filter(Collection.id.is_(None))
-
-            .filter(or_(LogisticsStatus.id.is_(None), LogisticsStatus.fecha_entrega_efectiva.is_(None)))
 
         )
 
@@ -12107,57 +12166,7 @@ def deudas_pendientes():
 
         for o in q_missing.all():
 
-            try:
-
-                coll = Collection(order_id=o.id)
-
-                uid2 = _effective_user_id()
-
-                if uid2 is not None:
-
-                    coll.owner_user_id = uid2
-
-                try:
-
-                    picked = None
-
-                    lg = getattr(o, "logistics", None)
-
-                    candidates = []
-
-                    if getattr(o, "precio_final", None) is not None:
-
-                        candidates.append(float(o.precio_final))
-
-                    if lg is not None and getattr(lg, "precio", None) is not None:
-
-                        candidates.append(float(lg.precio))
-
-                    for v in candidates:
-
-                        if v is not None and float(v) > 0:
-
-                            picked = float(v)
-
-                            break
-
-                    if picked is None and candidates:
-
-                        picked = float(candidates[0])
-
-                    if picked is not None:
-
-                        coll.monto = float(picked)
-
-                except Exception:
-
-                    pass
-
-                db.session.add(coll)
-
-            except Exception:
-
-                continue
+            _crear_cobranza(o, o.logistics)
 
         try:
 
@@ -14175,6 +14184,8 @@ def nueva_cobranza_create():
             db.session.flush()
 
             order_id = o.id
+
+            _vincular_por_pedido(client_id, company_id, nuevo=True)
 
             coll = Collection.query.filter_by(order_id=order_id).first()
 

@@ -3,8 +3,9 @@
 from psycopg import Connection
 from pydantic import BaseModel, Field
 
-from catalogo import MAX_BYTES, leer_planilla
+from catalogo import MAX_BYTES, formato_legible, leer_planilla
 from comun import (
+    ErrorDeUso,
     Momento,
     Paginado,
     Respuesta,
@@ -54,6 +55,8 @@ class ClienteResumen(BaseModel):
     provincia: str | None
     forma_pago_habitual: str | None
     empresas: list[str] = Field(description="Empresas con las que trabaja hoy")
+    trabajaba: list[str] = Field(description="Empresas con las que ya no trabaja")
+    a_incorporar: list[str] = Field(description="Empresas que falta incorporar")
     ultima_compra: str | None
 
 
@@ -119,7 +122,12 @@ class FichaCliente(Respuesta):
     deudas: ResumenDeudas
 
 
-class EmpresaResumen(BaseModel):
+class EstadoCatalogo(BaseModel):
+    planilla: str = Field(description="legible, no_legible (cargada, pero no se puede leer desde acá) o no_hay")
+    catalogos_en_documentos: int = Field(description="Archivos de catálogo: se ven solo en la app")
+
+
+class EmpresaResumen(EstadoCatalogo):
     empresa_id: int
     empresa: str
     archivada: bool
@@ -127,7 +135,7 @@ class EmpresaResumen(BaseModel):
     plazo_pago_dias: int | None
     forma_pago: str | None
     clientes_que_trabajan: int
-    tiene_catalogo: bool
+    tiene_catalogo: bool = Field(description="Hay planilla o catálogo en documentos")
 
 
 class Empresas(Respuesta):
@@ -148,7 +156,7 @@ class ClienteDeEmpresa(BaseModel):
     ultima_compra: str | None
 
 
-class FichaEmpresa(Respuesta):
+class FichaEmpresa(EstadoCatalogo, Respuesta):
     empresa_id: int
     empresa: str
     archivada: bool
@@ -163,13 +171,13 @@ class FichaEmpresa(Respuesta):
     nota_pedido: str | None
     notas: str | None
     tiene_cuenta_bancaria: bool = Field(description="Los datos de la cuenta se ven solo en la app")
-    tiene_catalogo: bool
+    tiene_catalogo: bool = Field(description="Hay planilla o catálogo en documentos")
     documentos: list[Documentos]
     clientes: list[ClienteDeEmpresa] = Field(description="De la compra más reciente a la más vieja")
     paginado: Paginado = Field(description="Páginas de la lista de clientes")
 
 
-class Catalogo(Respuesta):
+class Catalogo(EstadoCatalogo, Respuesta):
     empresa_id: int
     empresa: str
     hay_planilla: bool
@@ -205,17 +213,19 @@ def buscar_clientes(
     )  # fmt: skip
     pagina = hallados[desde_fila : desde_fila + limite]
     ids = [e.id for e in pagina]
-    empresas: dict[int, list[str]] = {}
+    empresas: dict[tuple[int, str], list[str]] = {}
     for f in conn.execute(
         """
-        SELECT v.cliente_id, e.empresa, e.marca
+        SELECT v.cliente_id, v.relacion, e.empresa, e.marca
         FROM mcp.cliente_empresa v JOIN mcp.empresa e USING (empresa_id)
-        WHERE v.cliente_id = ANY(%s) AND v.relacion = 'TRABAJA' AND NOT e.archivada
+        WHERE v.cliente_id = ANY(%s) AND NOT e.archivada
         ORDER BY e.empresa
         """,
         [ids],
     ):
-        empresas.setdefault(f["cliente_id"], []).append(nombre_empresa(f["empresa"], f["marca"]))
+        empresas.setdefault((f["cliente_id"], f["relacion"]), []).append(
+            nombre_empresa(f["empresa"], f["marca"])
+        )
     ultimas = {
         f["cliente_id"]: f["ultima"]
         for f in conn.execute(
@@ -232,7 +242,9 @@ def buscar_clientes(
                 archivado=e.archivada,
                 provincia=texto(datos[e.id]["provincia"]),
                 forma_pago_habitual=texto(datos[e.id]["forma_pago_habitual"]),
-                empresas=empresas.get(e.id, []),
+                empresas=empresas.get((e.id, "TRABAJA"), []),
+                trabajaba=empresas.get((e.id, "TRABAJABA"), []),
+                a_incorporar=empresas.get((e.id, "A_INCORPORAR"), []),
                 ultima_compra=iso(ultimas.get(e.id)),
             )
             for e in pagina
@@ -368,6 +380,41 @@ def _documentos(conn: Connection, vista: str, columna: str, id_: int) -> list[Do
 # ---------------------------------------------------------------- empresas
 
 
+def _catalogos(conn: Connection, empresa_id: int | None = None) -> dict[int, dict]:
+    """Por empresa, los campos de EstadoCatalogo y tiene_catalogo.
+
+    No descarga ningún archivo: una planilla dañada figura legible y recién falla al leerla.
+    """
+    return {
+        f["empresa_id"]: {
+            "planilla": "no_hay" if f["bytes"] is None
+            else "legible" if 0 < f["bytes"] <= MAX_BYTES and formato_legible(f["archivo"])
+            else "no_legible",
+            "catalogos_en_documentos": f["documentos"],
+            "tiene_catalogo": f["bytes"] is not None or f["documentos"] > 0,
+        }
+        for f in conn.execute(
+            """
+            SELECT e.empresa_id, k.archivo, k.bytes,
+                   (SELECT count(*) FROM mcp.empresa_documento d
+                    WHERE d.empresa_id = e.empresa_id AND d.categoria = 'CATALOGO') AS documentos
+            FROM mcp.empresa e LEFT JOIN mcp.empresa_catalogo k USING (empresa_id)
+            WHERE %(id)s::int IS NULL OR e.empresa_id = %(id)s
+            """,
+            {"id": empresa_id},
+        )
+    }  # fmt: skip
+
+
+def _aviso_documentos(cantidad: int) -> str | None:
+    if not cantidad:
+        return None
+    return (
+        f"Tiene {cantidad} catálogo{'s' if cantidad > 1 else ''} como documento: se ve en la app, "
+        "desde acá no se puede abrir."
+    )
+
+
 def buscar_empresas(
     conn: Connection, momento: Momento, buscar: str | None, incluir_archivadas: bool,
     limite: int, desde_fila: int,
@@ -380,13 +427,12 @@ def buscar_empresas(
             SELECT e.empresa_id, e.demora_estimada_dias, e.plazo_pago_dias, e.forma_pago,
                    (SELECT count(*) FROM mcp.cliente_empresa v JOIN mcp.cliente c USING (cliente_id)
                     WHERE v.empresa_id = e.empresa_id AND v.relacion = 'TRABAJA'
-                      AND NOT c.archivado) AS clientes,
-                   EXISTS (SELECT FROM mcp.empresa_catalogo k WHERE k.empresa_id = e.empresa_id)
-                       AS catalogo
+                      AND NOT c.archivado) AS clientes
             FROM mcp.empresa e
             """
         )
     }
+    catalogos = _catalogos(conn)
     hallados = sorted(
         (
             e for e in leer_empresas(conn)
@@ -404,7 +450,7 @@ def buscar_empresas(
                 plazo_pago_dias=datos[e.id]["plazo_pago_dias"],
                 forma_pago=texto(datos[e.id]["forma_pago"]),
                 clientes_que_trabajan=datos[e.id]["clientes"],
-                tiene_catalogo=datos[e.id]["catalogo"],
+                **catalogos[e.id],
             )
             for e in hallados[desde_fila : desde_fila + limite]
         ],
@@ -475,9 +521,7 @@ def ficha_empresa(
         nota_pedido=texto(e["nota_pedido"], 2000),
         notas=texto(e["notas"], 2000),
         tiene_cuenta_bancaria=e["tiene_cuenta_bancaria"],
-        tiene_catalogo=conn.execute(
-            "SELECT count(*) AS n FROM mcp.empresa_catalogo WHERE empresa_id = %s", [elegida.id]
-        ).fetchone()["n"] > 0,
+        **_catalogos(conn, elegida.id)[elegida.id],
         documentos=_documentos(conn, "mcp.empresa_documento", "empresa_id", elegida.id),
         clientes=filas,
         paginado=paginado,
@@ -490,6 +534,8 @@ def catalogo_empresa(
 ) -> Catalogo:  # fmt: skip
     validar_pagina(limite, desde_fila)
     elegida = exigir(resolver(leer_empresas(conn), "empresa", empresa, empresa_id), "empresa")
+    estado = _catalogos(conn, elegida.id)[elegida.id]
+    en_documentos = _aviso_documentos(estado["catalogos_en_documentos"])
     planilla = conn.execute(
         "SELECT archivo, subido, bytes, CASE WHEN bytes <= %s THEN contenido END AS contenido "
         "FROM mcp.empresa_catalogo WHERE empresa_id = %s",
@@ -497,7 +543,11 @@ def catalogo_empresa(
     ).fetchone()
     columnas, filas, avisos = [], [], []
     if planilla is None:
-        avisos.append("Esta empresa no tiene planilla de productos cargada: no hay catálogo ni precios.")
+        avisos.append(
+            "Esta empresa no tiene planilla de productos: desde acá no hay productos ni precios para leer."
+            if en_documentos
+            else "Esta empresa no tiene planilla de productos ni catálogo en documentos: no hay nada cargado."
+        )
     elif not planilla["bytes"]:
         avisos.append(
             "La planilla está registrada pero su contenido no está en la base: hay que volver a "
@@ -506,7 +556,10 @@ def catalogo_empresa(
     elif planilla["contenido"] is None:
         avisos.append("La planilla es demasiado grande para leerla desde acá: hay que verla en la app.")
     else:
-        columnas, filas, recortada = leer_planilla(planilla["archivo"], planilla["contenido"])
+        try:
+            columnas, filas, recortada = leer_planilla(planilla["archivo"], planilla["contenido"])
+        except ErrorDeUso as e:
+            raise ErrorDeUso(" ".join(filter(None, (str(e), en_documentos)))) from None
         avisos.append(
             "Las columnas son las del archivo original. Decí de qué fecha es la planilla: los precios "
             "pueden estar desactualizados."
@@ -517,10 +570,12 @@ def catalogo_empresa(
             filas = [f for f in filas if coincide(buscar, *f)]
     devueltas, paginado = paginar(filas[desde_fila : desde_fila + limite], len(filas), desde_fila)
     return Catalogo(
-        **cabecera(momento, *avisos),
+        **cabecera(momento, *avisos, en_documentos),
         empresa_id=elegida.id,
         empresa=elegida.nombre,
         hay_planilla=planilla is not None,
+        planilla=estado["planilla"],
+        catalogos_en_documentos=estado["catalogos_en_documentos"],
         archivo=texto(planilla["archivo"]) if planilla else None,
         subida=iso(planilla["subido"]) if planilla else None,
         columnas=columnas,
