@@ -130,11 +130,26 @@ def test_buscar_clientes_trae_empresas_y_pagina(consultar, cargar, cartera):
     assert [c.model_dump() for c in r.clientes] == [
         {"cliente_id": cartera.perez.id, "cliente": "Pérez Hermanos (El Trébol)", "archivado": False,
          "provincia": "Córdoba", "forma_pago_habitual": "E-CHEQ",
-         "empresas": ["Ñandú Sociedad Anónima (Norte)"], "ultima_compra": "2026-10-24"}
+         "empresas": ["Ñandú Sociedad Anónima (Norte)"], "trabajaba": ["Aceites del Sur"], "a_incorporar": [],
+         "ultima_compra": "2026-10-24"}
     ]  # fmt: skip
     assert (r.paginado.total, r.paginado.hay_mas, r.paginado.siguiente) == (2, False, None)
     primera = consultar(fichas.buscar_clientes, None, None, False, 1, 0).paginado
     assert (primera.devueltas, primera.hay_mas, primera.siguiente) == (1, True, 1)
+
+
+def test_buscar_clientes_separa_las_empresas_por_estado(consultar, sesion, cargar, cartera):
+    from backend.models import ClientCompanyLink, RelationStatus
+
+    nueva, archivada = cargar.empresa("Nueva"), cargar.empresa("Cerrada", archivada=True)
+    sesion.add_all([
+        ClientCompanyLink(client_id=cartera.gomez.id, company_id=nueva.id, status=RelationStatus.A_INCORPORAR),
+        ClientCompanyLink(client_id=cartera.gomez.id, company_id=archivada.id, status=RelationStatus.TRABAJABA),
+    ])
+    gomez, perez = consultar(fichas.buscar_clientes, None, None, False, 25, 0).clientes
+    assert (gomez.empresas, gomez.trabajaba, gomez.a_incorporar) == (
+        ["Ñandú Sociedad Anónima (Norte)"], [], ["Nueva"])  # fmt: skip
+    assert (perez.trabajaba, perez.a_incorporar) == (["Aceites del Sur"], [])
 
 
 def test_ficha_cliente(consultar, cargar, cartera):
@@ -162,7 +177,7 @@ def test_buscar_y_ficha_empresa(consultar, cargar, cartera):
     cargar.pedido(cartera.perez, cartera.norte, log={"fecha_compra": hace(9)})
     [e] = consultar(fichas.buscar_empresas, "nandu", False, 25, 0).empresas
     assert (e.demora_estimada_dias, e.plazo_pago_dias, e.clientes_que_trabajan, e.tiene_catalogo) == (
-        12, 25, 2, False)  # fmt: skip
+        12, 25, 2, True)  # fmt: skip
     f = consultar(fichas.ficha_empresa, "norte", None, 25, 0)
     assert (f.empresa_id, f.demora_estimada_dias, f.tiene_cuenta_bancaria) == (cartera.norte.id, 12, True)
     assert [(c.cliente, c.relacion, c.plazo_pago_dias, c.pedidos) for c in f.clientes] == [
@@ -281,10 +296,53 @@ def test_catalogo_ilegible(consultar, cartera, subir, archivo, contenido, mensaj
         consultar(fichas.catalogo_empresa, "norte", None, None, 25, 0)
 
 
+def documento(sesion, empresa, categoria="CATALOGO"):
+    from backend.models import CompanyDocument
+
+    sesion.add(CompanyDocument(company_id=empresa.id, category=categoria, filename="secreto.pdf", data=b"contenido",
+                               filepath="https://archivos.example.com/secreto.pdf"))  # fmt: skip
+
+
+@pytest.mark.parametrize("planilla, documentos, estado, tiene, dice", [
+    pytest.param(None, 0, "no_hay", False, "ni catálogo", id="nada"),
+    pytest.param(None, 2, "no_hay", True, "2 catálogos como documento", id="solo-documentos"),
+    pytest.param(("l.csv", b"a,b\n1,2"), 0, "legible", True, "Las columnas son", id="planilla"),
+    pytest.param(("l.csv", b"a,b\n1,2"), 1, "legible", True, "1 catálogo como documento", id="las-dos"),
+    pytest.param(("l.csv", None), 0, "no_legible", True, "no está en la base", id="planilla-sin-contenido"),
+    pytest.param(("l.csv", None), 1, "no_legible", True, "1 catálogo como documento", id="sin-contenido-y-documento"),
+])  # fmt: skip
+def test_que_catalogo_tiene_cada_empresa(consultar, sesion, cartera, subir, planilla, documentos, estado, tiene, dice):
+    documento(sesion, cartera.sur, "CONSTANCIA")  # no cuenta
+    for _ in range(documentos):
+        documento(sesion, cartera.sur)
+    if planilla:
+        subir(cartera.sur, *planilla)
+    [e] = consultar(fichas.buscar_empresas, "sur", False, 25, 0).empresas
+    f = consultar(fichas.ficha_empresa, "sur", None, 25, 0)
+    c = consultar(fichas.catalogo_empresa, "sur", None, None, 25, 0)
+    for r in (e, f, c):
+        assert (r.planilla, r.catalogos_en_documentos) == (estado, documentos)
+        assert "secreto" not in r.model_dump_json() and "example.com" not in r.model_dump_json()
+    assert (e.tiene_catalogo, f.tiene_catalogo) == (tiene, tiene)
+    assert dice in c.aviso and ("como documento" in c.aviso) == bool(documentos)
+
+
+@pytest.mark.parametrize("archivo", ["l.xls", "l.xlsx"])
+def test_planilla_ilegible_con_catalogo_en_documentos(consultar, cartera, subir, archivo):
+    subir(cartera.norte, archivo, b"no es un excel")
+    with pytest.raises(ErrorDeUso, match="1 catálogo como documento") as e:
+        consultar(fichas.catalogo_empresa, "norte", None, None, 25, 0)
+    assert "secreto" not in str(e.value)
+    # Sin abrirla solo se sabe por el formato y el tamaño.
+    [resumen] = consultar(fichas.buscar_empresas, "norte", False, 25, 0).empresas
+    assert resumen.planilla == ("no_legible" if archivo == "l.xls" else "legible")
+
+
 def test_catalogo_enorme_no_se_descarga(consultar, cartera, subir, monkeypatch):
     monkeypatch.setattr(fichas, "MAX_BYTES", 10)
     subir(cartera.norte, "l.xlsx", excel(PLANILLA))
-    assert "demasiado grande" in consultar(fichas.catalogo_empresa, "norte", None, None, 25, 0).aviso
+    r = consultar(fichas.catalogo_empresa, "norte", None, None, 25, 0)
+    assert "demasiado grande" in r.aviso and r.planilla == "no_legible"
 
 
 # ---------------------------------------------------------------- pedidos

@@ -143,9 +143,9 @@ def registrar(mcp: MCPServer) -> None:
 
     @herramienta(
         "Buscar clientes",
-        "Lista clientes con provincia, forma de pago habitual, empresas con las que trabajan y última "
-        "compra. Usala para encontrar un cliente o su cliente_id, o para recorrer la cartera. Para "
-        "todos los datos de uno, usá ficha_cliente; para los que dejaron de comprar, "
+        "Lista clientes con provincia, forma de pago habitual, empresas con las que trabajan, "
+        "trabajaban o están a incorporar, y última compra. Usala para encontrar un cliente o su "
+        "cliente_id, o para recorrer la cartera. Para todos los datos de uno, usá ficha_cliente; para los que dejaron de comprar, "
         "clientes_sin_compras.",
     )
     def buscar_clientes(
@@ -173,7 +173,9 @@ def registrar(mcp: MCPServer) -> None:
     @herramienta(
         "Buscar empresas",
         "Lista las empresas representadas con demora estimada de entrega, plazo y forma de pago, "
-        "cuántos clientes trabajan con cada una y si tienen catálogo cargado.",
+        "cuántos clientes trabajan con cada una y qué catálogo tienen. planilla no_legible: está "
+        "cargada, pero no se lee desde acá. catalogos_en_documentos: se ven solo en la app; no digas que "
+        "falta el catálogo.",
     )
     def buscar_empresas(
         buscar: Annotated[str | None, Field(description="Parte del nombre o marca; vacío: todas")] = None,
@@ -204,7 +206,8 @@ def registrar(mcp: MCPServer) -> None:
         "Productos y precios de una empresa, tal como están en la planilla (Excel o CSV) que se subió a "
         "la app. Cada archivo tiene sus propias columnas: miralas antes de decir cuál es el precio, y "
         "decí de qué fecha es la planilla. Con buscar, trae solo las filas que tienen todas esas "
-        "palabras. No hay relación entre estas filas y los pedidos.",
+        "palabras. Si no hay planilla puede haber catálogos como documento, que se ven solo en la app: "
+        "mirá el aviso. No hay relación entre estas filas y los pedidos.",
     )
     def catalogo_empresa(
         empresa: Empresa = None,

@@ -14,11 +14,11 @@ clientes, empresas, catálogos, pedidos, deudas y el calendario. Ninguna crea, m
 | Herramienta | Qué trae | Filtros |
 | --- | --- | --- |
 | `reporte_del_dia` | Vencidas, vencen hoy, sin comprar y perdidos según su ritmo | |
-| `buscar_clientes` | Provincia, forma de pago, empresas y última compra | `buscar`, `provincia`, `incluir_archivados` |
+| `buscar_clientes` | Provincia, forma de pago, empresas (trabaja, trabajaba, a incorporar) y última compra | `buscar`, `provincia`, `incluir_archivados` |
 | `ficha_cliente` | Legajo, plazo con cada empresa, contactos, entregas y resumen de deudas | `cliente` o `cliente_id` |
-| `buscar_empresas` | Demora, plazo, forma de pago y cantidad de clientes | `buscar`, `incluir_archivadas` |
+| `buscar_empresas` | Demora, plazo, forma de pago, cantidad de clientes y qué catálogo hay | `buscar`, `incluir_archivadas` |
 | `ficha_empresa` | Legajo y sus clientes, con plazo y última compra | `empresa` o `empresa_id` |
-| `catalogo_empresa` | Filas de la planilla de productos, con sus columnas originales | `empresa` o `empresa_id`, `buscar` |
+| `catalogo_empresa` | Filas de la planilla de productos, con sus columnas originales; si hay catálogos como documento, cuántos | `empresa` o `empresa_id`, `buscar` |
 | `listar_pedidos` | Fechas, productos, importe y estado | cliente, empresa, `desde`, `hasta`, `estado_entrega` |
 | `detalle_pedido` | Un pedido, el origen de su vencimiento y todos sus pagos | `pedido_id` |
 | `listar_deudas` | Monto, saldo, vencimiento y pagos | `situacion`, cliente, empresa, `vence_*`, `cobro_*` |

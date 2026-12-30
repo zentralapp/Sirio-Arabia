@@ -20,13 +20,23 @@ MAX_FILAS = 50_000
 MAX_COLUMNAS = 40
 MAX_CELDA = 200
 
+EXTENSIONES = (".csv", ".xlsx")
+
 ILEGIBLE = "La planilla de productos está cargada, pero no se pudo leer: puede estar dañada."
+
+
+def _extension(archivo: str | None) -> str:
+    return PurePath((archivo or "").strip()).suffix.lower()
+
+
+def formato_legible(archivo: str | None) -> bool:
+    return _extension(archivo) in EXTENSIONES
 
 
 def leer_planilla(archivo: str, contenido: bytes) -> tuple[list[str], list[list[str]], bool]:
     """(columnas, filas, recortada). `recortada`: tenía más filas o columnas que el máximo."""
-    extension = PurePath((archivo or "").strip()).suffix.lower()
-    if extension not in (".csv", ".xlsx"):
+    extension = _extension(archivo)
+    if extension not in EXTENSIONES:
         raise ErrorDeUso(
             f"La planilla está en un formato que no se puede leer ({limpiar(extension) or 'sin extensión'}). "
             "Hay que volver a subirla en la app como .xlsx o .csv."
