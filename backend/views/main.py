@@ -3243,6 +3243,26 @@ def _deuda_saldada(base_monto: float, total_paid: float, total_credit: float):
 
 
 
+def _vincular_por_pedido(client_id: int, company_id: int, nuevo: bool) -> ClientCompanyLink:
+    """Deja el vínculo cliente-empresa acorde al pedido (no hace commit) y lo devuelve.
+
+    Un pedido nuevo es la prueba de que hoy trabajan: queda en TRABAJA esté como esté. Editar uno
+    viejo no lo es, así que ahí no se reactiva un TRABAJABA (el pase automático de los 90 días,
+    _refresh_link_statuses_by_last_order, lo desharía igual).
+    """
+    link = ClientCompanyLink.query.filter_by(client_id=client_id, company_id=company_id).first()
+    if link is None:
+        link = ClientCompanyLink(client_id=client_id, company_id=company_id, status=RelationStatus.TRABAJA,
+                                 comprobante_tipo="FACTURA")
+        db.session.add(link)
+    elif nuevo or link.status == RelationStatus.A_INCORPORAR:
+        link.status = RelationStatus.TRABAJA
+    return link
+
+
+
+
+
 def _sync_entrega_desde_cobro(coll, lg=None):
 
     """Fuente unica de verdad: si la cobranza esta cobrada, la entrega se da por realizada.
@@ -11074,37 +11094,7 @@ def pedidos_create():
 
 
 
-    # Regla: al crear pedido, si la relación estaba A_INCORPORAR pasa a TRABAJA
-
-    try:
-
-        link = ClientCompanyLink.query.filter_by(client_id=client.id, company_id=company.id).first()
-
-        if not link:
-
-            link = ClientCompanyLink(
-
-                client_id=client.id,
-
-                company_id=company.id,
-
-                status=RelationStatus.TRABAJA,
-
-                comprobante_tipo="FACTURA",
-
-            )
-
-            db.session.add(link)
-
-        if link.status == RelationStatus.A_INCORPORAR:
-
-            link.status = RelationStatus.TRABAJA
-
-        link.plazo_pago_dias = plazo_pago_dias
-
-    except Exception:
-
-        db.session.rollback()
+    _vincular_por_pedido(client.id, company.id, nuevo=not order_id).plazo_pago_dias = plazo_pago_dias
 
 
 
@@ -14175,6 +14165,8 @@ def nueva_cobranza_create():
             db.session.flush()
 
             order_id = o.id
+
+            _vincular_por_pedido(client_id, company_id, nuevo=True)
 
             coll = Collection.query.filter_by(order_id=order_id).first()
 
