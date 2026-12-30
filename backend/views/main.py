@@ -3263,6 +3263,27 @@ def _vincular_por_pedido(client_id: int, company_id: int, nuevo: bool) -> Client
 
 
 
+def _crear_cobranza(o, lg=None) -> Collection:
+    """Cobranza inicial de un pedido que todavía no tiene (no hace commit).
+
+    La usan el alta del pedido y, como respaldo, /deudas. Solo copia lo que ya se sabe: el monto
+    (el primero mayor a cero) y la entrega efectiva si logística ya la tiene. El vencimiento no se
+    guarda: sale de la entrega + el plazo (backend/models.py).
+    """
+    montos = [v for v in (o.precio_final, getattr(lg, "precio", None)) if v is not None]
+    coll = Collection(
+        order_id=o.id,
+        owner_user_id=_effective_user_id(),
+        monto=next((v for v in montos if v > 0), montos[0] if montos else None),
+        fecha_entrega_efectiva=getattr(lg, "fecha_entrega_efectiva", None),
+    )
+    db.session.add(coll)
+    return coll
+
+
+
+
+
 def _sync_entrega_desde_cobro(coll, lg=None):
 
     """Fuente unica de verdad: si la cobranza esta cobrada, la entrega se da por realizada.
@@ -11155,6 +11176,10 @@ def pedidos_create():
 
         db.session.add(logistics)
 
+    if not order_id:
+
+        _crear_cobranza(order, logistics)
+
     files = request.files.getlist("attachments")
 
     cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME")
@@ -11559,6 +11584,11 @@ def status_update(order_id: int):
         if forma_pago_raw is not None:
 
             coll.forma_pago = forma_pago
+
+        elif fecha_entrega_efectiva_raw and not (coll.forma_pago or coll.forma_pago_detalle):
+
+            # Al entregar, la cobranza toma la forma de pago del pedido, como en /entregar.
+            coll.forma_pago = logistics.forma_pago
 
         if fecha_entrega_efectiva_present:
 
@@ -12065,9 +12095,8 @@ def deudas_pendientes():
 
 
 
-    # Incluir pedidos SIN entrega efectiva también en Deudas (aunque no exista Collection todavía).
-
-    # No setear entrega efectiva: solo crear Collection mínima para que aparezca en la tabla.
+    # Respaldo: la cobranza nace con el pedido, pero los viejos pueden no tenerla. Se crea acá,
+    # estén entregados o no, para que aparezcan en la tabla.
 
     try:
 
@@ -12077,13 +12106,9 @@ def deudas_pendientes():
 
             .outerjoin(Collection, Collection.order_id == Order.id)
 
-            .outerjoin(LogisticsStatus, LogisticsStatus.order_id == Order.id)
-
             .filter(Order.deleted_at.is_(None))
 
             .filter(Collection.id.is_(None))
-
-            .filter(or_(LogisticsStatus.id.is_(None), LogisticsStatus.fecha_entrega_efectiva.is_(None)))
 
         )
 
@@ -12097,57 +12122,7 @@ def deudas_pendientes():
 
         for o in q_missing.all():
 
-            try:
-
-                coll = Collection(order_id=o.id)
-
-                uid2 = _effective_user_id()
-
-                if uid2 is not None:
-
-                    coll.owner_user_id = uid2
-
-                try:
-
-                    picked = None
-
-                    lg = getattr(o, "logistics", None)
-
-                    candidates = []
-
-                    if getattr(o, "precio_final", None) is not None:
-
-                        candidates.append(float(o.precio_final))
-
-                    if lg is not None and getattr(lg, "precio", None) is not None:
-
-                        candidates.append(float(lg.precio))
-
-                    for v in candidates:
-
-                        if v is not None and float(v) > 0:
-
-                            picked = float(v)
-
-                            break
-
-                    if picked is None and candidates:
-
-                        picked = float(candidates[0])
-
-                    if picked is not None:
-
-                        coll.monto = float(picked)
-
-                except Exception:
-
-                    pass
-
-                db.session.add(coll)
-
-            except Exception:
-
-                continue
+            _crear_cobranza(o, o.logistics)
 
         try:
 
